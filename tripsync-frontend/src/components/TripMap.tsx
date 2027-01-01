@@ -36,9 +36,9 @@ export function TripMap({
         scrollWheelZoom: false,
       }).setView([centerLat, centerLon], 12);
 
-      // Clean, muted Voyager basemap for high pin/route readability
-      L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-        attribution: '&copy; OpenStreetMap &copy; CARTO',
+      // Keyless OpenStreetMap basemap for reliable pin/route readability
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap contributors',
         maxZoom: 19,
       }).addTo(mapRef.current);
 

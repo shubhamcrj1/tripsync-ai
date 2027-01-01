@@ -47,10 +47,10 @@ public class DemoDataSeeder implements CommandLineRunner {
         ));
 
         tripService.addExpense(rohan, trip.id(), new AddExpenseRequest(
-                "Boutique Hotel Deposit (3 Nights)", 18000, "seed-exp-1"
+                "Boutique Hotel Deposit (3 Nights)", 18000, "seed-exp-1", "STAY"
         ));
         tripService.addExpense(ananya, trip.id(), new AddExpenseRequest(
-                "Shinkansen & Suica Transit Passes", 6400, "seed-exp-2"
+                "Shinkansen & Suica Transit Passes", 6400, "seed-exp-2", "TRANSPORT"
         ));
     }
 }

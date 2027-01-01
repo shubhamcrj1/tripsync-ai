@@ -8,5 +8,7 @@ import java.util.Optional;
 
 public interface TripRepository extends JpaRepository<Trip, Long> {
     List<Trip> findAllByOrderByCreatedAtDesc();
+    List<Trip> findByCreatedByIdOrderByCreatedAtDesc(Long createdById);
+    List<Trip> findByCreatedByEmailInOrderByCreatedAtDesc(List<String> emails);
     Optional<Trip> findByShareCode(String shareCode);
 }

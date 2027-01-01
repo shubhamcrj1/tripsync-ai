@@ -425,7 +425,11 @@ public class TripService {
 
     @Transactional(readOnly = true)
     public List<TripDetailDto> listTrips(User user) {
-        return tripRepository.findAllByOrderByCreatedAtDesc().stream()
+        String email = user.getEmail() != null ? user.getEmail().toLowerCase() : "";
+        List<Trip> trips = ("rohan@tripsync.ai".equals(email) || "ananya@tripsync.ai".equals(email))
+                ? tripRepository.findByCreatedByEmailInOrderByCreatedAtDesc(List.of("rohan@tripsync.ai", "ananya@tripsync.ai"))
+                : tripRepository.findByCreatedByIdOrderByCreatedAtDesc(user.getId());
+        return trips.stream()
                 .map(t -> buildTripDetail(t, user))
                 .toList();
     }

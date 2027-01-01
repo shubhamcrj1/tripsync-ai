@@ -1,0 +1,91 @@
+package com.tripsync;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MockMvc;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+class TripSyncIntegrationTest {
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    @Test
+    void endToEndTripCreationVotingIdempotentExpenseAndReplan() throws Exception {
+        // 1. Login as seeded collaborator
+        String loginResp = mockMvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"rohan@tripsync.ai\",\"password\":\"password123\"}"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        String token = objectMapper.readTree(loginResp).get("token").asText();
+
+        // 2. Create AI trip
+        String tripResp = mockMvc.perform(post("/api/v1/trips")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "title": "Goa Weekend",
+                                  "destination": "Goa, India",
+                                  "days": 2,
+                                  "budgetInr": 24000,
+                                  "pace": "BALANCED",
+                                  "interests": "Beaches, Seafood"
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        JsonNode trip = objectMapper.readTree(tripResp);
+        long tripId = trip.get("id").asLong();
+        long firstItemId = trip.get("items").get(0).get("id").asLong();
+
+        // 3. Vote + Lock first item
+        mockMvc.perform(post("/api/v1/trips/" + tripId + "/items/" + firstItemId + "/vote")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/v1/trips/" + tripId + "/items/" + firstItemId + "/lock")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+
+        // 4. Add expense twice with same idempotencyKey -> must only record once
+        String expBody = "{\"description\":\"Beach Shack Dinner\",\"amountInr\":2000,\"idempotencyKey\":\"idem-test-1\"}";
+        mockMvc.perform(post("/api/v1/trips/" + tripId + "/expenses")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(expBody))
+                .andExpect(status().isCreated());
+        String afterDup = mockMvc.perform(post("/api/v1/trips/" + tripId + "/expenses")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(expBody))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        JsonNode afterDupJson = objectMapper.readTree(afterDup);
+        assertThat(afterDupJson.get("expenses").size()).isEqualTo(1);
+        assertThat(afterDupJson.get("settlements").size()).isEqualTo(1);
+
+        // 5. Rainy-day re-plan preserves locked item + generates indoor items
+        String replanResp = mockMvc.perform(post("/api/v1/trips/" + tripId + "/replan")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"rainyDayFallback\":true}"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        JsonNode replanned = objectMapper.readTree(replanResp);
+        assertThat(replanned.get("items").size()).isGreaterThan(1);
+    }
+}

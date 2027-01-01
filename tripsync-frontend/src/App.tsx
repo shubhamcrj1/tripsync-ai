@@ -902,9 +902,10 @@ export default function App() {
                     type="number"
                     min="1"
                     max="14"
-                    value={newTrip.days}
-                    onChange={(e) => setNewTrip({ ...newTrip, days: Number(e.target.value) })}
+                    value={newTrip.days || ''}
+                    onChange={(e) => setNewTrip({ ...newTrip, days: e.target.value === '' ? 0 : Number(e.target.value) })}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                    required
                   />
                 </div>
                 <div>
@@ -912,9 +913,10 @@ export default function App() {
                   <input
                     type="number"
                     min="1000"
-                    value={newTrip.budgetInr}
-                    onChange={(e) => setNewTrip({ ...newTrip, budgetInr: Number(e.target.value) })}
+                    value={newTrip.budgetInr || ''}
+                    onChange={(e) => setNewTrip({ ...newTrip, budgetInr: e.target.value === '' ? 0 : Number(e.target.value) })}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                    required
                   />
                 </div>
                 <div>

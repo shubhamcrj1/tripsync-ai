@@ -41,7 +41,32 @@ public class MockSmartTripPlanner implements AiTripPlanner {
             Map.entry("london", new GeoPoint(51.5072, -0.1276)),
             Map.entry("dubai", new GeoPoint(25.2048, 55.2708)),
             Map.entry("singapore", new GeoPoint(1.3521, 103.8198)),
-            Map.entry("bangkok", new GeoPoint(13.7563, 100.5018))
+            Map.entry("bangkok", new GeoPoint(13.7563, 100.5018)),
+            Map.entry("chikmagalur", new GeoPoint(13.3161, 75.7720)),
+            Map.entry("chikmaglur", new GeoPoint(13.3161, 75.7720)),
+            Map.entry("chikkamagaluru", new GeoPoint(13.3161, 75.7720)),
+            Map.entry("coorg", new GeoPoint(12.3375, 75.8069)),
+            Map.entry("kodagu", new GeoPoint(12.3375, 75.8069)),
+            Map.entry("wayanad", new GeoPoint(11.6854, 76.1320)),
+            Map.entry("hampi", new GeoPoint(15.3350, 76.4600)),
+            Map.entry("gangtok", new GeoPoint(27.3314, 88.6138)),
+            Map.entry("sikkim", new GeoPoint(27.3314, 88.6138)),
+            Map.entry("shillong", new GeoPoint(25.5788, 91.8933)),
+            Map.entry("kodaikanal", new GeoPoint(10.2381, 77.4892)),
+            Map.entry("lonavala", new GeoPoint(18.7557, 73.4091)),
+            Map.entry("mahabaleshwar", new GeoPoint(17.9307, 73.6477)),
+            Map.entry("nainital", new GeoPoint(29.3919, 79.4542)),
+            Map.entry("mussoorie", new GeoPoint(30.4598, 78.0644)),
+            Map.entry("gokarna", new GeoPoint(14.5479, 74.3188)),
+            Map.entry("varkala", new GeoPoint(8.7379, 76.7163)),
+            Map.entry("alleppey", new GeoPoint(9.4981, 76.3388)),
+            Map.entry("alappuzha", new GeoPoint(9.4981, 76.3388)),
+            Map.entry("jodhpur", new GeoPoint(26.2389, 73.0243)),
+            Map.entry("jaisalmer", new GeoPoint(26.9157, 70.9083)),
+            Map.entry("pushkar", new GeoPoint(26.4897, 74.5511)),
+            Map.entry("dharamshala", new GeoPoint(32.2190, 76.3234)),
+            Map.entry("kasol", new GeoPoint(32.0100, 77.3150)),
+            Map.entry("spiti", new GeoPoint(32.2461, 78.0349))
     );
 
     @Override
@@ -52,11 +77,33 @@ public class MockSmartTripPlanner implements AiTripPlanner {
     @Override
     public GeoPoint resolveDestinationCoords(String destination) {
         String lower = destination.toLowerCase(Locale.ROOT);
-        return KNOWN_COORDS.entrySet().stream()
+        GeoPoint known = KNOWN_COORDS.entrySet().stream()
                 .filter(e -> lower.contains(e.getKey()))
                 .map(Map.Entry::getValue)
                 .findFirst()
-                .orElse(new GeoPoint(28.6139, 77.2090)); // Default New Delhi
+                .orElse(null);
+        if (known != null) {
+            return known;
+        }
+        try {
+            var factory = new org.springframework.http.client.SimpleClientHttpRequestFactory();
+            factory.setConnectTimeout(java.time.Duration.ofSeconds(3));
+            factory.setReadTimeout(java.time.Duration.ofSeconds(5));
+            var client = org.springframework.web.client.RestClient.builder()
+                    .baseUrl("https://geocoding-api.open-meteo.com")
+                    .requestFactory(factory)
+                    .build();
+            var root = client.get()
+                    .uri(uriBuilder -> uriBuilder.path("/v1/search").queryParam("name", destination).queryParam("count", 1).build())
+                    .retrieve()
+                    .body(com.fasterxml.jackson.databind.JsonNode.class);
+            if (root != null && root.has("results") && root.get("results").isArray() && !root.get("results").isEmpty()) {
+                var first = root.get("results").get(0);
+                return new GeoPoint(first.get("latitude").asDouble(), first.get("longitude").asDouble());
+            }
+        } catch (Exception ignored) {
+        }
+        return new GeoPoint(28.6139, 77.2090); // Default New Delhi
     }
 
     @Override

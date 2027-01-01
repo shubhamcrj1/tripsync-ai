@@ -10,17 +10,38 @@ import java.util.Map;
 @Component
 public class MockSmartTripPlanner implements AiTripPlanner {
 
-    private static final Map<String, GeoPoint> KNOWN_COORDS = Map.of(
-            "tokyo", new GeoPoint(35.6762, 139.6503),
-            "kyoto", new GeoPoint(35.0116, 135.7681),
-            "goa", new GeoPoint(15.2993, 74.1240),
-            "jaipur", new GeoPoint(26.9124, 75.7873),
-            "manali", new GeoPoint(32.2432, 77.1892),
-            "paris", new GeoPoint(48.8566, 2.3522),
-            "bali", new GeoPoint(-8.4095, 115.1889),
-            "bengaluru", new GeoPoint(12.9716, 77.5946),
-            "mumbai", new GeoPoint(19.0760, 72.8777),
-            "london", new GeoPoint(51.5072, -0.1276)
+    private static final Map<String, GeoPoint> KNOWN_COORDS = Map.ofEntries(
+            Map.entry("tokyo", new GeoPoint(35.6762, 139.6503)),
+            Map.entry("kyoto", new GeoPoint(35.0116, 135.7681)),
+            Map.entry("goa", new GeoPoint(15.2993, 74.1240)),
+            Map.entry("jaipur", new GeoPoint(26.9124, 75.7873)),
+            Map.entry("udaipur", new GeoPoint(24.5854, 73.7125)),
+            Map.entry("manali", new GeoPoint(32.2432, 77.1892)),
+            Map.entry("shimla", new GeoPoint(31.1048, 77.1734)),
+            Map.entry("rishikesh", new GeoPoint(30.0869, 78.2676)),
+            Map.entry("varanasi", new GeoPoint(25.3176, 82.9739)),
+            Map.entry("kochi", new GeoPoint(9.9312, 76.2673)),
+            Map.entry("hyderabad", new GeoPoint(17.3850, 78.4867)),
+            Map.entry("chennai", new GeoPoint(13.0827, 80.2707)),
+            Map.entry("kolkata", new GeoPoint(22.5726, 88.3639)),
+            Map.entry("pondicherry", new GeoPoint(11.9416, 79.8083)),
+            Map.entry("darjeeling", new GeoPoint(27.0410, 88.2663)),
+            Map.entry("leh", new GeoPoint(34.1526, 77.5771)),
+            Map.entry("agra", new GeoPoint(27.1767, 78.0081)),
+            Map.entry("amritsar", new GeoPoint(31.6340, 74.8723)),
+            Map.entry("mysuru", new GeoPoint(12.2958, 76.6394)),
+            Map.entry("ooty", new GeoPoint(11.4102, 76.6950)),
+            Map.entry("munnar", new GeoPoint(10.0889, 77.0595)),
+            Map.entry("delhi", new GeoPoint(28.6139, 77.2090)),
+            Map.entry("bengaluru", new GeoPoint(12.9716, 77.5946)),
+            Map.entry("bangalore", new GeoPoint(12.9716, 77.5946)),
+            Map.entry("mumbai", new GeoPoint(19.0760, 72.8777)),
+            Map.entry("paris", new GeoPoint(48.8566, 2.3522)),
+            Map.entry("bali", new GeoPoint(-8.4095, 115.1889)),
+            Map.entry("london", new GeoPoint(51.5072, -0.1276)),
+            Map.entry("dubai", new GeoPoint(25.2048, 55.2708)),
+            Map.entry("singapore", new GeoPoint(1.3521, 103.8198)),
+            Map.entry("bangkok", new GeoPoint(13.7563, 100.5018))
     );
 
     @Override

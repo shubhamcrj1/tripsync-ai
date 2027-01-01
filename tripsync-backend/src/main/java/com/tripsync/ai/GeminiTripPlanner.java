@@ -59,30 +59,33 @@ public class GeminiTripPlanner implements AiTripPlanner {
         }
         String prompt = """
                 Return ONLY a valid JSON array of travel activities for %s (%d days, total budget INR %.0f, pace %s, interests: %s, rainyDayMode=%s).
-                Each object must have: dayNumber (int), timeSlot (MORNING|AFTERNOON|EVENING), title, description,
+                Use real, famous landmarks, neighborhoods, and restaurants in %s with accurate latitude and longitude.
+                Each object must have: dayNumber (int), timeSlot (MORNING|AFTERNOON|EVENING), title (specific real place name), description,
                 category (CULTURE|FOOD|NATURE|ADVENTURE|INDOOR), latitude (double), longitude (double),
                 estimatedCostInr (double), indoor (boolean).
-                """.formatted(destination, days, budgetInr, pace, interests, rainyDayMode);
+                """.formatted(destination, days, budgetInr, pace, interests, rainyDayMode, destination);
         try {
-            Map<String, Object> body = Map.of("model", model, "input", prompt);
+            Map<String, Object> body = Map.of(
+                    "contents", List.of(Map.of("parts", List.of(Map.of("text", prompt)))),
+                    "generationConfig", Map.of("responseMimeType", "application/json")
+            );
             String response = restClient.post()
-                    .uri("/interactions")
+                    .uri("/models/{model}:generateContent", model)
                     .header("x-goog-api-key", apiKey)
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(body)
                     .retrieve()
                     .body(String.class);
             JsonNode root = objectMapper.readTree(response);
-            String raw = "";
-            for (JsonNode step : root.path("steps")) {
-                if ("model_output".equals(step.path("type").asText())) {
-                    raw = step.path("content").get(0).path("text").asText();
-                    break;
-                }
+            String raw = root.path("candidates").path(0).path("content").path("parts").path(0).path("text").asText("");
+            if (raw.isBlank()) {
+                throw new IllegalStateException("Empty response from Gemini generateContent");
             }
             String cleaned = raw.replaceAll("(?s)^```json\\s*|```$", "").trim();
             return objectMapper.readValue(cleaned, new TypeReference<>() {});
         } catch (Exception e) {
+            org.slf4j.LoggerFactory.getLogger(GeminiTripPlanner.class)
+                    .warn("Gemini itinerary generation failed ({}), falling back to local planner", e.getMessage());
             return fallback.generateItinerary(destination, days, budgetInr, pace, interests, rainyDayMode);
         }
     }

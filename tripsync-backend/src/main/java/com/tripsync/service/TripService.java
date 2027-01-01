@@ -68,6 +68,13 @@ public class TripService {
 
         var planned = planner.generateItinerary(
                 req.destination(), req.days(), req.budgetInr(), req.pace(), req.interests(), false);
+        if (!planned.isEmpty() && planned.get(0).latitude() != 0 && planned.get(0).longitude() != 0) {
+            double avgLat = planned.stream().mapToDouble(AiTripPlanner.PlannedActivity::latitude).average().orElse(center.latitude());
+            double avgLon = planned.stream().mapToDouble(AiTripPlanner.PlannedActivity::longitude).average().orElse(center.longitude());
+            trip.setLatitude(avgLat);
+            trip.setLongitude(avgLon);
+            tripRepository.save(trip);
+        }
         for (var act : planned) {
             ItineraryItem item = new ItineraryItem();
             item.setTrip(trip);

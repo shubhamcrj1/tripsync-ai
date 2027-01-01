@@ -15,7 +15,7 @@ spring:
               - profile
 
 server:
-  port: ${SERVER_PORT:8081}
+  port: ${PORT:${SERVER_PORT:8081}}
 
 tripsync:
   jwt:

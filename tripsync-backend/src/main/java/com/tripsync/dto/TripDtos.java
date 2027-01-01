@@ -3,6 +3,7 @@ package com.tripsync.dto;
 import jakarta.validation.constraints.*;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 public class TripDtos {
     public record RegisterRequest(
@@ -38,6 +39,25 @@ public class TripDtos {
             boolean rainyDayFallback
     ) {}
 
+    public record ReplanDiffItemDto(
+            int dayNumber,
+            String timeSlot,
+            String title,
+            String category,
+            double estimatedCostInr,
+            boolean indoor
+    ) {}
+
+    public record ReplanPreviewDto(
+            String reason,
+            double currentCostInr,
+            double proposedCostInr,
+            double budgetDeltaInr,
+            int keptLockedCount,
+            List<ReplanDiffItemDto> removedItems,
+            List<ReplanDiffItemDto> addedItems
+    ) {}
+
     public record AddItemRequest(
             @Min(1) @Max(14) int dayNumber,
             @NotBlank String timeSlot,
@@ -47,13 +67,29 @@ public class TripDtos {
             Double latitude,
             Double longitude,
             @Min(0) double estimatedCostInr,
-            boolean indoor
+            boolean indoor,
+            Integer durationMinutes,
+            String notes
+    ) {}
+
+    public record UpdateItemRequest(
+            @Min(1) @Max(14) Integer dayNumber,
+            String timeSlot,
+            Integer sortOrder,
+            String title,
+            String description,
+            String category,
+            @Min(0) Double estimatedCostInr,
+            Boolean indoor,
+            Integer durationMinutes,
+            String notes
     ) {}
 
     public record AddExpenseRequest(
             @NotBlank String description,
             @Positive double amountInr,
-            @NotBlank String idempotencyKey
+            @NotBlank String idempotencyKey,
+            String category
     ) {}
 
     public record ItineraryItemDto(
@@ -70,6 +106,9 @@ public class TripDtos {
             int voteCount,
             boolean locked,
             boolean votedByMe,
+            int sortOrder,
+            int durationMinutes,
+            String notes,
             Long version
     ) {}
 
@@ -79,6 +118,8 @@ public class TripDtos {
             String paidByEmail,
             String description,
             double amountInr,
+            String category,
+            boolean settled,
             String idempotencyKey,
             Instant createdAt
     ) {}
@@ -97,6 +138,37 @@ public class TripDtos {
             boolean rainy
     ) {}
 
+    public record DayRouteMetricDto(
+            int dayNumber,
+            double distanceKm,
+            int estimatedTravelMinutes,
+            int stopCount
+    ) {}
+
+    public record RouteOptimizeResponse(
+            int dayNumber,
+            double beforeKm,
+            double afterKm,
+            double savedKm,
+            TripDetailDto trip
+    ) {}
+
+    public record ActivityLogDto(
+            Long id,
+            String actorName,
+            String actionType,
+            String message,
+            Instant createdAt
+    ) {}
+
+    public record TripEventDto(
+            String type,
+            Long tripId,
+            String actorName,
+            String message,
+            Instant timestamp
+    ) {}
+
     public record TripDetailDto(
             Long id,
             String title,
@@ -106,14 +178,19 @@ public class TripDtos {
             int days,
             double budgetInr,
             double totalEstimatedCostInr,
+            double totalSpentInr,
             String pace,
             String interests,
             String aiProviderUsed,
             String createdByName,
+            String shareCode,
             Long version,
             List<ItineraryItemDto> items,
             List<ExpenseDto> expenses,
             List<SettlementDto> settlements,
-            List<WeatherDayDto> weather
+            Map<String, Double> categoryTotals,
+            List<WeatherDayDto> weather,
+            List<DayRouteMetricDto> dayRoutes,
+            List<ActivityLogDto> recentActivity
     ) {}
 }

@@ -1,21 +1,39 @@
-# TripSync AI — Collaborative Smart Travel & Budget Planner
+# TripSync AI — Collaborative Smart Travel & Budget OS
 
-Full-stack **Java 21 + Spring Boot 3.4 + React/TypeScript + Leaflet** collaborative travel platform:
+A full-stack **Java 21 + Spring Boot 3.4 + React 18/TypeScript + Leaflet** collaborative travel platform engineered for real-time group planning, geographic route optimization, and safe AI re-planning.
 
-- **Real-Time Collaboration (STOMP WebSockets):** Live multi-tab sync for itinerary edits, group votes, item locks, and expenses.
-- **AI Itinerary & Dynamic Re-Planning:** Constraint-aware day-by-day planning with **Rainy-Day Indoor Re-Plan** and **Budget Trim** (locked items are preserved!).
-- **100% Free Maps & Weather:** Interactive **OpenStreetMap / Leaflet** pins + **Open-Meteo** live forecasts (zero API keys required).
-- **Idempotent Expense Splitting:** Prevents duplicate charges on retries (`idempotencyKey`) and computes simplified "Who Pays Whom" settlements.
-- **Concurrency Safety:** JPA `@Version` optimistic locking on trips and itinerary items.
+## Key Capabilities
+
+- **Geographic Route Optimization (2-Opt TSP):** Computes per-day Haversine travel distances & transit estimates, and optimizes stop ordering using Nearest-Neighbor + 2-opt local search (`POST /api/v1/trips/{id}/days/{day}/optimize`).
+- **Interactive Route Map (`TripMap`):** Carto Voyager basemap with numbered stop markers, color-coded dashed day polylines, day filtering, and bidirectional hover/click highlighting with itinerary cards.
+- **Real-Time Collaboration (Typed STOMP WebSockets):** Live multi-user sync via typed JSON event deltas (`TripEventDto`), live toast notifications, persistent `trip_activity_logs` feed, and JPA `@Version` optimistic locking returning `409 Conflict` on concurrent edits.
+- **AI Re-Plan Diff Preview:** Before mutating the itinerary, `POST /api/v1/trips/{id}/replan/preview` shows a side-by-side before/after diff of replaced vs. added stops, locked stops preserved, and the exact ₹ budget delta.
+- **Drag-and-Drop Scheduling:** Drag itinerary cards directly onto Day tabs or sections to reschedule across days via `PATCH /api/v1/trips/{id}/items/{itemId}`.
+- **Budget Burn-Down & Settlement Ledger:** Idempotent expense logging (`idempotencyKey`), category spend breakdowns, settle/unsettle toggles, and simplified greedy **Who Pays Whom** settlements over unsettled expenses.
+- **Zero-Friction Sharing & Offline Export:** Public read-only share links (`/trips/shared/{shareCode}`), RFC 5545 `.ics` calendar export, and print-ready PDF styling.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  UI["React 18 + TypeScript + Leaflet"] -->|REST + JWT| API["Spring Boot 3.4 API"]
+  UI <-->|STOMP WebSocket Deltas| WS["/ws Broker"]
+  API --> TS["TripService"]
+  TS --> OPT["RouteOptimizerService (2-opt TSP)"]
+  TS --> SET["ExpenseSettlementService"]
+  TS --> AI["AiTripPlannerRouter (Gemini / Mock)"]
+  TS --> WX["Open-Meteo Weather Service"]
+  TS --> DB[("PostgreSQL / H2")]
+```
 
 ## Quick Start
 
 ### Local Dev Mode
 ```bash
-# Terminal 1 (Backend on :8081)
+# Backend (:8081)
 cd tripsync-backend && mvn spring-boot:run
 
-# Terminal 2 (Frontend on :5174)
+# Frontend (:5174)
 cd tripsync-frontend && npm install && npm run dev
 ```
 

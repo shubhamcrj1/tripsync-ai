@@ -38,6 +38,9 @@ public class Trip {
     @JoinColumn(name = "created_by_id")
     private User createdBy;
 
+    @Column(name = "share_code", unique = true, length = 16)
+    private String shareCode;
+
     @Version
     @Column(nullable = false)
     private Long version = 0L;
@@ -66,6 +69,8 @@ public class Trip {
     public void setAiProviderUsed(String aiProviderUsed) { this.aiProviderUsed = aiProviderUsed; }
     public User getCreatedBy() { return createdBy; }
     public void setCreatedBy(User createdBy) { this.createdBy = createdBy; }
+    public String getShareCode() { return shareCode; }
+    public void setShareCode(String shareCode) { this.shareCode = shareCode; }
     public Long getVersion() { return version; }
     public Instant getCreatedAt() { return createdAt; }
 }

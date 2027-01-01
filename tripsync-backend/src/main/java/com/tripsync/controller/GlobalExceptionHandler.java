@@ -3,6 +3,7 @@ package com.tripsync.controller;
 import jakarta.persistence.OptimisticLockException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -25,8 +26,8 @@ public class GlobalExceptionHandler {
         return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, msg);
     }
 
-    @ExceptionHandler(OptimisticLockException.class)
-    public ProblemDetail handleConflict(OptimisticLockException ex) {
+    @ExceptionHandler({OptimisticLockException.class, ObjectOptimisticLockingFailureException.class})
+    public ProblemDetail handleConflict(Exception ex) {
         return ProblemDetail.forStatusAndDetail(
                 HttpStatus.CONFLICT, "Trip was updated concurrently. Refreshing latest state.");
     }

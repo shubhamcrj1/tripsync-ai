@@ -24,6 +24,12 @@ public class TripExpense {
     @Column(nullable = false)
     private double amountInr;
 
+    @Column(nullable = false, length = 40)
+    private String category = "GENERAL";
+
+    @Column(nullable = false)
+    private boolean settled = false;
+
     @Column(name = "idempotency_key", nullable = false, unique = true, length = 120)
     private String idempotencyKey;
 
@@ -39,6 +45,10 @@ public class TripExpense {
     public void setDescription(String description) { this.description = description; }
     public double getAmountInr() { return amountInr; }
     public void setAmountInr(double amountInr) { this.amountInr = amountInr; }
+    public String getCategory() { return category; }
+    public void setCategory(String category) { this.category = category; }
+    public boolean isSettled() { return settled; }
+    public void setSettled(boolean settled) { this.settled = settled; }
     public String getIdempotencyKey() { return idempotencyKey; }
     public void setIdempotencyKey(String idempotencyKey) { this.idempotencyKey = idempotencyKey; }
     public Instant getCreatedAt() { return createdAt; }

@@ -1,28 +1,46 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Client } from '@stomp/stompjs';
 import {
-  ArrowRight,
+  Activity,
+  Calendar,
+  Check,
   CloudRain,
   Compass,
+  GripVertical,
   Lock,
   LogOut,
   MapPin,
   Plus,
-  RefreshCw,
+  Printer,
+  Route,
+  Share2,
+  Sparkles,
   Sun,
   ThumbsUp,
+  Trash2,
   Unlock,
-  Users,
   Wallet,
   Wifi,
+  WifiOff,
+  X,
 } from 'lucide-react';
 import { api } from './api';
+import { ExpenseView } from './components/ExpenseView';
+import { ReplanDiffModal } from './components/ReplanDiffModal';
+import { SharedTripView } from './components/SharedTripView';
 import { TripMap } from './components/TripMap';
-import type { AuthUser, TripDetail } from './types';
+import type { AuthUser, ItineraryItem, ReplanPreview, TripDetail, TripEvent } from './types';
 
 const QUICK_DESTINATIONS = ['Goa', 'Jaipur', 'Manali', 'Mumbai', 'Udaipur', 'Tokyo'];
+const TIME_SLOTS = ['MORNING', 'AFTERNOON', 'EVENING'] as const;
 
 export default function App() {
+  // Public read-only shared link check (?share=CODE)
+  const shareCodeParam = new URLSearchParams(window.location.search).get('share');
+  if (shareCodeParam) {
+    return <SharedTripView shareCode={shareCodeParam} />;
+  }
+
   const [user, setUser] = useState<AuthUser | null>(() => {
     const params = new URLSearchParams(window.location.search);
     const oauthToken = params.get('oauth_token');
@@ -40,10 +58,16 @@ export default function App() {
     const raw = localStorage.getItem('tripsync_user');
     return raw ? JSON.parse(raw) : null;
   });
+
   const [trips, setTrips] = useState<TripDetail[]>([]);
   const [selected, setSelected] = useState<TripDetail | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
   const [activeTab, setActiveTab] = useState<'itinerary' | 'expenses'>('itinerary');
+  const [activeDay, setActiveDay] = useState<number | 'ALL'>('ALL');
+  const [highlightedItemId, setHighlightedItemId] = useState<number | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [copiedShare, setCopiedShare] = useState(false);
+  const [dragItemId, setDragItemId] = useState<number | null>(null);
 
   // Auth form
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
@@ -53,10 +77,9 @@ export default function App() {
   const [authError, setAuthError] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
 
-  // New trip form
+  // New trip modal
   const [showNewTrip, setShowNewTrip] = useState(false);
   const [creatingTrip, setCreatingTrip] = useState(false);
-  const [replanning, setReplanning] = useState(false);
   const [actionError, setActionError] = useState('');
   const [newTrip, setNewTrip] = useState({
     title: '',
@@ -67,48 +90,74 @@ export default function App() {
     interests: 'Beaches, Heritage, Local Food',
   });
 
-  // New expense form
-  const [expDesc, setExpDesc] = useState('');
-  const [expAmount, setExpAmount] = useState('');
+  // Replan diff modal
+  const [replanPreview, setReplanPreview] = useState<{
+    preview: ReplanPreview;
+    rainyDayFallback: boolean;
+    targetBudget: number;
+    title: string;
+  } | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [committingReplan, setCommittingReplan] = useState(false);
+  const [optimizingDay, setOptimizingDay] = useState<number | null>(null);
 
-  // Custom item form
+  // Add item form
   const [itemTitle, setItemTitle] = useState('');
   const [itemDay, setItemDay] = useState(1);
+  const [itemSlot, setItemSlot] = useState<string>('AFTERNOON');
   const [itemCost, setItemCost] = useState('800');
+  const [itemIndoor, setItemIndoor] = useState(false);
 
-  const loadTrips = async (token: string, selectId?: number) => {
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3400);
+  }, []);
+
+  const syncSelected = useCallback((updated: TripDetail) => {
+    setSelected(updated);
+    setTrips((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+  }, []);
+
+  const loadTrips = useCallback(async (token: string, selectId?: number) => {
     const list = await api.listTrips(token);
     setTrips(list);
     if (selectId) {
       const found = list.find((t) => t.id === selectId);
       if (found) setSelected(found);
-    } else if (list.length > 0 && !selected) {
-      setSelected(list[0]);
+    } else if (list.length > 0) {
+      setSelected((prev) => prev || list[0]);
     }
-  };
+  }, []);
 
   useEffect(() => {
     if (user) {
-      loadTrips(user.token);
+      loadTrips(user.token).catch((e) => setActionError(e.message));
     }
-  }, [user]);
+  }, [user, loadTrips]);
 
+  // Real-time STOMP WebSocket subscription with typed event deltas
   useEffect(() => {
     if (!user || !selected) return;
     const apiOrigin = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
     const wsUrl = apiOrigin
       ? `${apiOrigin.replace(/^http/, 'ws')}/ws`
       : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws`;
+
     const client = new Client({
       brokerURL: wsUrl,
       reconnectDelay: 3000,
       onConnect: () => {
         setWsConnected(true);
-        client.subscribe(`/topic/trips/${selected.id}`, () => {
-          api.getTrip(user.token, selected.id).then((updated) => {
-            setSelected(updated);
-            setTrips((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-          });
+        client.subscribe(`/topic/trips/${selected.id}`, (frame) => {
+          try {
+            const evt = JSON.parse(frame.body) as TripEvent;
+            if (evt.actorName && evt.actorName !== user.fullName && evt.message) {
+              showToast(`${evt.actorName} ${evt.message}`);
+            }
+          } catch {
+            // Backward-compatible bare string fallback
+          }
+          api.getTrip(user.token, selected.id).then(syncSelected).catch(() => {});
         });
       },
       onDisconnect: () => setWsConnected(false),
@@ -118,7 +167,7 @@ export default function App() {
       client.deactivate();
       setWsConnected(false);
     };
-  }, [user, selected?.id]);
+  }, [user, selected?.id, showToast, syncSelected]);
 
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -168,7 +217,9 @@ export default function App() {
       const created = await api.createTrip(user.token, newTrip);
       setTrips((prev) => [created, ...prev]);
       setSelected(created);
+      setActiveDay('ALL');
       setShowNewTrip(false);
+      showToast(`Created "${created.title}" with AI itinerary`);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to create trip');
     } finally {
@@ -176,248 +227,321 @@ export default function App() {
     }
   };
 
-  const handleReplan = async (rainyDayFallback: boolean) => {
+  const openReplanPreview = async (rainyDayFallback: boolean) => {
     if (!user || !selected) return;
-    setReplanning(true);
+    const targetBudget = rainyDayFallback
+      ? selected.budgetInr
+      : Math.round(selected.budgetInr * 0.8);
+    setPreviewLoading(true);
+    setActionError('');
     try {
-      const updated = await api.replanTrip(user.token, selected.id, {
-        newBudgetInr: rainyDayFallback ? selected.budgetInr : Math.round(selected.budgetInr * 0.8),
+      const preview = await api.previewReplan(user.token, selected.id, {
+        newBudgetInr: targetBudget,
         newPace: selected.pace,
         rainyDayFallback,
       });
-      setSelected(updated);
+      setReplanPreview({
+        preview,
+        rainyDayFallback,
+        targetBudget,
+        title: rainyDayFallback ? 'Rainy-Day Indoor Switch' : 'Trim Budget by 20%',
+      });
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not preview re-plan');
     } finally {
-      setReplanning(false);
+      setPreviewLoading(false);
     }
   };
 
-  const handleVote = async (itemId: number) => {
-    if (!user || !selected) return;
-    setSelected(await api.toggleVote(user.token, selected.id, itemId));
+  const commitReplan = async () => {
+    if (!user || !selected || !replanPreview) return;
+    setCommittingReplan(true);
+    try {
+      const updated = await api.replanTrip(user.token, selected.id, {
+        newBudgetInr: replanPreview.targetBudget,
+        newPace: selected.pace,
+        rainyDayFallback: replanPreview.rainyDayFallback,
+      });
+      syncSelected(updated);
+      setReplanPreview(null);
+      showToast('Re-plan applied! Locked stops preserved.');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to apply re-plan');
+    } finally {
+      setCommittingReplan(false);
+    }
   };
 
-  const handleLock = async (itemId: number) => {
+  const handleOptimizeDay = async (dayNum: number) => {
     if (!user || !selected) return;
-    setSelected(await api.toggleLock(user.token, selected.id, itemId));
+    setOptimizingDay(dayNum);
+    try {
+      const res = await api.optimizeDay(user.token, selected.id, dayNum);
+      syncSelected(res.trip);
+      showToast(
+        res.savedKm > 0.05
+          ? `Day ${dayNum} optimized! Saved ${res.savedKm} km of travel.`
+          : `Day ${dayNum} route is already optimal (${res.afterKm} km).`
+      );
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Route optimization failed');
+    } finally {
+      setOptimizingDay(null);
+    }
+  };
+
+  const handleDropOnDay = async (targetDay: number, targetSlot?: string) => {
+    if (!user || !selected || dragItemId == null) return;
+    const item = selected.items.find((i) => i.id === dragItemId);
+    setDragItemId(null);
+    if (!item || (item.dayNumber === targetDay && (!targetSlot || item.timeSlot === targetSlot))) {
+      return;
+    }
+    try {
+      const updated = await api.updateItem(user.token, selected.id, item.id, {
+        dayNumber: targetDay,
+        timeSlot: targetSlot || item.timeSlot,
+      });
+      syncSelected(updated);
+      showToast(`Moved "${item.title}" to Day ${targetDay}`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to move item');
+    }
   };
 
   const handleAddItem = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || !selected || !itemTitle.trim()) return;
-    const updated = await api.addItem(user.token, selected.id, {
-      dayNumber: itemDay,
-      timeSlot: 'AFTERNOON',
-      title: itemTitle,
-      description: 'Added by ' + user.fullName,
-      category: 'CULTURE',
-      estimatedCostInr: Number(itemCost) || 0,
-      indoor: false,
-    });
-    setSelected(updated);
-    setItemTitle('');
+    try {
+      const updated = await api.addItem(user.token, selected.id, {
+        dayNumber: itemDay,
+        timeSlot: itemSlot,
+        title: itemTitle.trim(),
+        description: `Added by ${user.fullName}`,
+        category: itemIndoor ? 'INDOOR' : 'CULTURE',
+        estimatedCostInr: Number(itemCost) || 0,
+        indoor: itemIndoor,
+      });
+      syncSelected(updated);
+      setItemTitle('');
+      showToast('Added stop to itinerary');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to add stop');
+    }
   };
 
-  const handleAddExpense = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!user || !selected || !expDesc.trim()) return;
-    const updated = await api.addExpense(user.token, selected.id, {
-      description: expDesc,
-      amountInr: Number(expAmount),
-      idempotencyKey: `exp-${user.userId}-${Date.now()}`,
-    });
-    setSelected(updated);
-    setExpDesc('');
-    setExpAmount('');
+  const handleShareCopy = () => {
+    if (!selected) return;
+    const url = `${window.location.origin}${window.location.pathname}?share=${selected.shareCode}`;
+    navigator.clipboard.writeText(url).catch(() => {});
+    setCopiedShare(true);
+    showToast('Read-only share link copied!');
+    setTimeout(() => setCopiedShare(false), 2500);
   };
 
   if (!user) {
     return (
-      <div className="min-h-screen bg-[#F7F8FA] flex items-center justify-center p-4 sm:p-6">
+      <div className="min-h-screen bg-[#F8F7F4] flex items-center justify-center p-4 sm:p-6">
         <div className="max-w-5xl w-full grid lg:grid-cols-12 gap-6 items-stretch">
-          <div className="lg:col-span-6 bg-white border border-slate-200/90 rounded-2xl p-6 sm:p-8 flex flex-col justify-between shadow-xs">
-            <div className="space-y-4">
+          <div className="lg:col-span-6 bg-white border border-slate-200/80 rounded-3xl p-7 sm:p-9 flex flex-col justify-between shadow-xs">
+            <div className="space-y-5">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5">
-                  <div className="w-9 h-9 rounded-xl bg-rose-600 flex items-center justify-center">
-                    <Compass className="w-4 h-4 text-white" />
+                  <div className="w-10 h-10 rounded-2xl bg-rose-600 flex items-center justify-center shadow-sm">
+                    <Compass className="w-5 h-5 text-white" />
                   </div>
-                  <span className="font-bold text-slate-900 tracking-tight">TripSync AI</span>
+                  <span className="font-bold text-slate-900 text-base tracking-tight">TripSync AI</span>
                 </div>
-                <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-medium">
-                  Live WebSockets + AI
+                <span className="text-[11px] font-semibold text-teal-700 bg-teal-50 border border-teal-200/80 px-2.5 py-1 rounded-full">
+                  Live Collaborative OS
                 </span>
               </div>
 
-              <div className="pt-2">
-                <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 leading-tight">
-                  Plan group trips with live maps &amp; split expenses
+              <div className="space-y-3 pt-2">
+                <h1 className="text-3xl sm:text-4xl font-bold text-slate-900 leading-[1.12]">
+                  Plan smarter trips together, in real time.
                 </h1>
-                <p className="text-sm text-slate-600 mt-2.5 leading-relaxed">
-                  AI-curated itineraries with Open-Meteo weather re-planning, OpenStreetMap pins, collaborative voting, and automatic group settlement.
+                <p className="text-sm text-slate-600 leading-relaxed">
+                  Route-optimized day plans, drag-and-drop scheduling, weather-safe AI replanning with diff previews, and effortless group expense settlements.
                 </p>
               </div>
             </div>
 
-            <div className="space-y-2.5 pt-6">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Instant Collaborator Demo
-              </p>
-              <button
-                onClick={() => quickLogin('rohan@tripsync.ai')}
-                disabled={authLoading}
-                className="w-full flex items-center justify-between gap-3 p-3.5 rounded-xl bg-slate-50 hover:bg-teal-50/60 border border-slate-200 hover:border-teal-300 text-left transition cursor-pointer disabled:opacity-60"
-              >
-                <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-lg bg-white border border-slate-200 flex items-center justify-center">
-                    <Users className="w-4 h-4 text-teal-600" />
-                  </div>
-                  <div>
-                    <div className="text-sm font-semibold text-slate-900">Rohan Mehta</div>
-                    <div className="text-xs text-slate-500">rohan@tripsync.ai</div>
-                  </div>
+            <div className="pt-8 grid grid-cols-3 gap-3">
+              {[
+                { label: '2-Opt Routing', value: 'TSP Map' },
+                { label: 'WebSockets', value: 'Live Sync' },
+                { label: 'AI Diffs', value: 'Safe Replan' },
+              ].map((stat) => (
+                <div
+                  key={stat.label}
+                  className="rounded-2xl bg-[#F8F7F4] border border-slate-200/70 p-3.5"
+                >
+                  <div className="text-sm font-bold text-slate-900">{stat.value}</div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">{stat.label}</div>
                 </div>
-                <ArrowRight className="w-4 h-4 text-slate-400" />
-              </button>
-
-              <button
-                onClick={() => quickLogin('ananya@tripsync.ai')}
-                disabled={authLoading}
-                className="w-full flex items-center justify-between gap-3 p-3.5 rounded-xl bg-slate-50 hover:bg-rose-50/60 border border-slate-200 hover:border-rose-300 text-left transition cursor-pointer disabled:opacity-60"
-              >
-                <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-lg bg-white border border-slate-200 flex items-center justify-center">
-                    <Users className="w-4 h-4 text-rose-600" />
-                  </div>
-                  <div>
-                    <div className="text-sm font-semibold text-slate-900">Ananya Verma</div>
-                    <div className="text-xs text-slate-500">ananya@tripsync.ai</div>
-                  </div>
-                </div>
-                <ArrowRight className="w-4 h-4 text-slate-400" />
-              </button>
+              ))}
             </div>
           </div>
 
-          <div className="lg:col-span-6 bg-white border border-slate-200/90 rounded-2xl p-6 sm:p-8 shadow-xs flex flex-col justify-center">
-            <form onSubmit={handleAuth} className="space-y-4">
-              <div className="grid grid-cols-2 gap-1 bg-slate-100 p-1 rounded-xl">
+          <div className="lg:col-span-6 bg-white border border-slate-200/80 rounded-3xl p-7 sm:p-9 shadow-xs space-y-6">
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-2xl w-fit">
+              {(['login', 'register'] as const).map((m) => (
                 <button
-                  type="button"
-                  onClick={() => { setAuthMode('login'); setAuthError(''); }}
-                  className={`py-2 text-xs sm:text-sm font-semibold rounded-lg transition cursor-pointer ${
-                    authMode === 'login' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-900'
+                  key={m}
+                  onClick={() => setAuthMode(m)}
+                  className={`px-4 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer ${
+                    authMode === m
+                      ? 'bg-white text-slate-900 shadow-2xs'
+                      : 'text-slate-500 hover:text-slate-800'
                   }`}
                 >
-                  Sign In
+                  {m === 'login' ? 'Sign In' : 'Create Account'}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => { setAuthMode('register'); setAuthError(''); }}
-                  className={`py-2 text-xs sm:text-sm font-semibold rounded-lg transition cursor-pointer ${
-                    authMode === 'register' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-900'
-                  }`}
-                >
-                  Create Account
-                </button>
+              ))}
+            </div>
+
+            {authError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
+                {authError}
               </div>
+            )}
 
-              {authError && (
-                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
-                  {authError}
-                </div>
-              )}
-
+            <form onSubmit={handleAuth} className="space-y-4">
               {authMode === 'register' && (
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1.5">Full Name</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">Full Name</label>
                   <input
-                    required
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
-                    placeholder="Aarav Sharma"
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-600"
+                    placeholder="Shubham Verma"
+                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-400"
+                    required
                   />
                 </div>
               )}
-
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">Email Address</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">Email</label>
                 <input
                   type="email"
-                  required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@example.com"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-600"
+                  placeholder="rohan@tripsync.ai"
+                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-400"
+                  required
                 />
               </div>
-
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">Password</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">Password</label>
                 <input
                   type="password"
-                  required
-                  minLength={6}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Minimum 6 characters"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-600"
+                  placeholder="••••••••"
+                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-400"
+                  required
                 />
               </div>
-
               <button
                 type="submit"
                 disabled={authLoading}
-                className="w-full py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold shadow-xs transition disabled:opacity-50 cursor-pointer"
+                className="w-full py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold shadow-sm transition cursor-pointer disabled:opacity-60"
               >
-                {authLoading ? 'Authenticating...' : authMode === 'login' ? 'Sign In' : 'Create Account'}
+                {authLoading ? 'Signing in...' : authMode === 'login' ? 'Sign In' : 'Create Account'}
               </button>
-
-              <p className="text-[11px] text-center text-slate-400 pt-1">
-                Note: Free-tier backend may take ~30s to wake on the first request.
-              </p>
             </form>
+
+            <div className="pt-4 border-t border-slate-100 space-y-2.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Instant Demo Collaborators
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                {[
+                  { name: 'Rohan', email: 'rohan@tripsync.ai' },
+                  { name: 'Ananya', email: 'ananya@tripsync.ai' },
+                ].map((demo) => (
+                  <button
+                    key={demo.email}
+                    onClick={() => quickLogin(demo.email)}
+                    disabled={authLoading}
+                    className="px-3.5 py-2.5 rounded-xl border border-slate-200 hover:border-rose-300 hover:bg-rose-50/40 text-left transition cursor-pointer"
+                  >
+                    <div className="text-xs font-bold text-slate-900">{demo.name}</div>
+                    <div className="text-[11px] text-slate-500 truncate">{demo.email}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
         </div>
       </div>
     );
   }
 
+  const days = selected ? Array.from({ length: selected.days }, (_, i) => i + 1) : [];
+  const visibleItems: ItineraryItem[] = selected
+    ? activeDay === 'ALL'
+      ? selected.items
+      : selected.items.filter((i) => i.dayNumber === activeDay)
+    : [];
+
   return (
-    <div className="min-h-screen bg-[#F7F8FA] text-slate-900">
-      <header className="sticky top-0 z-20 bg-white/90 backdrop-blur-md border-b border-slate-200/80">
+    <div className="min-h-screen bg-[#F8F7F4] text-slate-900">
+      {/* Live toast */}
+      {toast && (
+        <div className="fixed bottom-5 right-5 z-50 bg-slate-900 text-white text-xs font-medium px-4 py-3 rounded-2xl shadow-xl flex items-center gap-2 no-print">
+          <Sparkles className="w-3.5 h-3.5 text-rose-400" />
+          {toast}
+        </div>
+      )}
+
+      {/* Replan diff preview modal */}
+      {replanPreview && (
+        <ReplanDiffModal
+          preview={replanPreview.preview}
+          title={replanPreview.title}
+          committing={committingReplan}
+          onConfirm={commitReplan}
+          onCancel={() => setReplanPreview(null)}
+        />
+      )}
+
+      {/* Top Navigation */}
+      <header className="sticky top-0 z-30 bg-white/90 backdrop-blur-md border-b border-slate-200/80">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-rose-600 flex items-center justify-center shadow-sm">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-rose-600 flex items-center justify-center shrink-0">
               <Compass className="w-4 h-4 text-white" />
             </div>
-            <div>
-              <div className="font-bold text-sm text-slate-900 tracking-tight">TripSync AI</div>
-              <div className="text-xs text-slate-500">{user.fullName}</div>
+            <div className="min-w-0">
+              <div className="font-bold text-sm tracking-tight flex items-center gap-2">
+                TripSync AI
+                <span
+                  className={`hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                    wsConnected
+                      ? 'bg-teal-50 border-teal-200 text-teal-700'
+                      : 'bg-slate-50 border-slate-200 text-slate-500'
+                  }`}
+                >
+                  {wsConnected ? <Wifi className="w-2.5 h-2.5" /> : <WifiOff className="w-2.5 h-2.5" />}
+                  {wsConnected ? 'Live Sync' : 'Connecting'}
+                </span>
+              </div>
+              <div className="text-[11px] text-slate-500 truncate">{user.fullName}</div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-3">
-            <span
-              className={`hidden sm:inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full border ${
-                wsConnected
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                  : 'bg-slate-100 border-slate-200 text-slate-500'
-              }`}
-            >
-              <Wifi className="w-3 h-3" />
-              {wsConnected ? 'Live Sync' : 'Connecting'}
-            </span>
+          <div className="flex items-center gap-2 shrink-0">
             <button
-              onClick={() => setShowNewTrip(!showNewTrip)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-xs font-semibold text-white shadow-2xs transition cursor-pointer"
+              onClick={() => setShowNewTrip(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shadow-sm transition cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
-              New AI Trip
+              <span className="hidden sm:inline">New Trip</span>
             </button>
             <button
               onClick={logout}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-xs font-medium text-slate-700 transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 transition cursor-pointer"
             >
               <LogOut className="w-3.5 h-3.5 text-slate-500" />
               <span className="hidden sm:inline">Sign Out</span>
@@ -428,336 +552,580 @@ export default function App() {
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
         {actionError && (
-          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
-            {actionError}
+          <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium flex items-center justify-between gap-2">
+            <span>{actionError}</span>
+            <button onClick={() => setActionError('')} className="cursor-pointer">
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
 
-        {showNewTrip && (
-          <form onSubmit={handleCreateTrip} className="bg-white border border-slate-200/90 rounded-2xl p-5 space-y-4 shadow-xs">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-sm font-semibold text-slate-900">Create New AI Itinerary</div>
-              <div className="flex flex-wrap gap-1.5">
-                {QUICK_DESTINATIONS.map((city) => (
-                  <button
-                    key={city}
-                    type="button"
-                    onClick={() =>
-                      setNewTrip({
-                        ...newTrip,
-                        destination: city,
-                        title: newTrip.title || `${city} Getaway`,
-                      })
-                    }
-                    className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition cursor-pointer ${
-                      newTrip.destination.toLowerCase() === city.toLowerCase()
-                        ? 'bg-rose-50 border-rose-300 text-rose-700'
-                        : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
-                    }`}
-                  >
-                    {city}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="grid sm:grid-cols-6 gap-3">
-              <input
-                required
-                placeholder="Trip Title (e.g. Goa Beach Escape)"
-                value={newTrip.title}
-                onChange={(e) => setNewTrip({ ...newTrip, title: e.target.value })}
-                className="sm:col-span-2 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900 focus:bg-white focus:outline-none focus:border-rose-600"
-              />
-              <input
-                required
-                placeholder="Destination (e.g. Goa, Jaipur, Mumbai)"
-                value={newTrip.destination}
-                onChange={(e) => setNewTrip({ ...newTrip, destination: e.target.value })}
-                className="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900 focus:bg-white focus:outline-none focus:border-rose-600"
-              />
-              <input
-                type="number"
-                min={1}
-                max={10}
-                value={newTrip.days}
-                onChange={(e) => setNewTrip({ ...newTrip, days: Number(e.target.value) })}
-                className="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900 focus:bg-white focus:outline-none focus:border-rose-600"
-                placeholder="Days"
-              />
-              <input
-                type="number"
-                value={newTrip.budgetInr}
-                onChange={(e) => setNewTrip({ ...newTrip, budgetInr: Number(e.target.value) })}
-                className="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900 focus:bg-white focus:outline-none focus:border-rose-600"
-                placeholder="Budget INR"
-              />
-              <button
-                disabled={creatingTrip}
-                className="px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold shadow-2xs transition disabled:opacity-50 cursor-pointer"
-              >
-                {creatingTrip ? 'Planning...' : 'Generate Plan'}
-              </button>
-            </div>
-          </form>
-        )}
-
-        <div className="grid lg:grid-cols-12 gap-6 items-start">
-          <div className="lg:col-span-3 space-y-2.5">
-            <h2 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 px-1">Your Trips</h2>
+        {/* Trip Switcher Strip */}
+        {trips.length > 0 && (
+          <div className="flex items-center gap-2 overflow-x-auto pb-1 no-print">
             {trips.map((t) => (
               <button
                 key={t.id}
-                onClick={() => setSelected(t)}
-                className={`w-full text-left p-4 rounded-2xl border transition cursor-pointer ${
+                onClick={() => {
+                  setSelected(t);
+                  setActiveDay('ALL');
+                }}
+                className={`px-4 py-2 rounded-2xl text-xs font-semibold whitespace-nowrap transition cursor-pointer border ${
                   selected?.id === t.id
-                    ? 'bg-white border-rose-400 shadow-xs'
-                    : 'bg-white/70 border-slate-200/80 hover:border-slate-300 hover:bg-white'
+                    ? 'bg-slate-900 border-slate-900 text-white shadow-sm'
+                    : 'bg-white border-slate-200/80 text-slate-700 hover:bg-slate-50'
                 }`}
               >
-                <div className="font-semibold text-sm text-slate-900">{t.title}</div>
-                <div className="text-xs text-slate-500 flex items-center gap-1 mt-1">
-                  <MapPin className="w-3 h-3 text-rose-500" />
-                  {t.destination} · {t.days}d
-                </div>
-                <div className="text-[11px] font-semibold text-teal-700 mt-2">
-                  Budget: ₹{t.budgetInr.toLocaleString()}
-                </div>
+                {t.title}
+                <span className="ml-1.5 opacity-65 font-normal">{t.days}d</span>
               </button>
             ))}
           </div>
+        )}
 
-          {selected && (
-            <div className="lg:col-span-9 space-y-5">
-              <div className="bg-white border border-slate-200/90 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4 shadow-2xs">
-                <div>
-                  <h2 className="text-xl font-bold text-slate-900">{selected.title}</h2>
-                  <p className="text-xs text-slate-500 mt-1">
-                    {selected.destination} · {selected.pace} Pace · Est.{' '}
-                    <span className="font-semibold text-slate-800">
-                      ₹{selected.totalEstimatedCostInr.toLocaleString()}
-                    </span>{' '}
-                    / ₹{selected.budgetInr.toLocaleString()}
-                  </p>
+        {!selected ? (
+          <div className="bg-white rounded-3xl border border-slate-200/80 p-12 text-center space-y-4 shadow-xs">
+            <Compass className="w-10 h-10 text-rose-600 mx-auto" />
+            <h2 className="text-xl font-bold text-slate-900">No trips planned yet</h2>
+            <p className="text-sm text-slate-500 max-w-md mx-auto">
+              Create your first AI-powered collaborative trip with route optimization, live weather, and expense splitting.
+            </p>
+            <button
+              onClick={() => setShowNewTrip(true)}
+              className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer"
+            >
+              <Plus className="w-4 h-4" /> Create First Trip
+            </button>
+          </div>
+        ) : (
+          <>
+            {/* Trip Hero Bar */}
+            <section className="bg-white rounded-3xl border border-slate-200/80 p-5 sm:p-6 shadow-xs space-y-5">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-rose-600">
+                    <MapPin className="w-3.5 h-3.5" />
+                    {selected.destination}
+                    <span className="text-slate-300">·</span>
+                    <span className="text-slate-500 font-medium">{selected.pace} pace</span>
+                  </div>
+                  <h1 className="text-2xl sm:text-3xl font-bold text-slate-900">{selected.title}</h1>
                 </div>
-                <div className="flex flex-wrap gap-2">
+
+                {/* Action Controls */}
+                <div className="flex flex-wrap items-center gap-2 no-print">
                   <button
-                    onClick={() => handleReplan(true)}
-                    disabled={replanning}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-800 text-xs font-medium transition cursor-pointer disabled:opacity-50"
+                    onClick={() => openReplanPreview(true)}
+                    disabled={previewLoading}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-sky-50 hover:border-sky-200 text-xs font-semibold text-slate-700 transition cursor-pointer disabled:opacity-60"
                   >
-                    <CloudRain className="w-3.5 h-3.5" />
-                    Rainy-Day Indoor Re-Plan
+                    <CloudRain className="w-3.5 h-3.5 text-sky-600" />
+                    Rainy-Day Diff
                   </button>
                   <button
-                    onClick={() => handleReplan(false)}
-                    disabled={replanning}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-xs font-medium transition cursor-pointer disabled:opacity-50"
+                    onClick={() => openReplanPreview(false)}
+                    disabled={previewLoading}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-amber-50 hover:border-amber-200 text-xs font-semibold text-slate-700 transition cursor-pointer disabled:opacity-60"
                   >
-                    <RefreshCw className={`w-3.5 h-3.5 ${replanning ? 'animate-spin' : ''}`} />
-                    Trim Budget (-20%)
+                    <Sparkles className="w-3.5 h-3.5 text-amber-600" />
+                    Trim 20% Diff
+                  </button>
+                  <button
+                    onClick={handleShareCopy}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition cursor-pointer"
+                  >
+                    {copiedShare ? (
+                      <Check className="w-3.5 h-3.5 text-teal-600" />
+                    ) : (
+                      <Share2 className="w-3.5 h-3.5 text-slate-500" />
+                    )}
+                    {copiedShare ? 'Copied' : 'Share'}
+                  </button>
+                  <button
+                    onClick={() => api.downloadIcs(user.token, selected.id, selected.title)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition cursor-pointer"
+                    title="Export ICS Calendar"
+                  >
+                    <Calendar className="w-3.5 h-3.5 text-slate-500" />
+                    .ICS
+                  </button>
+                  <button
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition cursor-pointer"
+                    title="Print / Save PDF"
+                  >
+                    <Printer className="w-3.5 h-3.5 text-slate-500" />
                   </button>
                 </div>
               </div>
 
-              <div className="grid md:grid-cols-3 gap-4">
-                <div className="md:col-span-2">
-                  <TripMap centerLat={selected.latitude} centerLon={selected.longitude} items={selected.items} />
+              {/* Weather & Tab Switcher */}
+              <div className="flex flex-wrap items-center justify-between gap-4 pt-3 border-t border-slate-100">
+                <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-2xl no-print">
+                  <button
+                    onClick={() => setActiveTab('itinerary')}
+                    className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer ${
+                      activeTab === 'itinerary'
+                        ? 'bg-white text-slate-900 shadow-2xs'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    <Route className="w-3.5 h-3.5" /> Itinerary &amp; Map
+                  </button>
+                  <button
+                    onClick={() => setActiveTab('expenses')}
+                    className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer ${
+                      activeTab === 'expenses'
+                        ? 'bg-white text-slate-900 shadow-2xs'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    <Wallet className="w-3.5 h-3.5" /> Expenses ({selected.expenses.length})
+                  </button>
                 </div>
-                <div className="bg-white border border-slate-200/90 rounded-2xl p-4 space-y-2.5 shadow-2xs">
-                  <div className="text-xs font-semibold text-slate-900">Open-Meteo Forecast</div>
-                  {selected.weather.map((w, idx) => (
-                    <div
-                      key={idx}
-                      className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-200/70 text-xs"
-                    >
-                      <span className="text-slate-600 font-medium">{w.date}</span>
-                      <span className="flex items-center gap-1.5 font-semibold text-slate-900">
-                        {w.rainy ? (
-                          <CloudRain className="w-3.5 h-3.5 text-sky-500" />
-                        ) : (
-                          <Sun className="w-3.5 h-3.5 text-amber-500" />
-                        )}
-                        {Math.round(w.maxTempC)}°C ({w.precipitationProb}%)
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
 
-              <div className="flex gap-2 border-b border-slate-200 pb-3">
-                <button
-                  onClick={() => setActiveTab('itinerary')}
-                  className={`px-4 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
-                    activeTab === 'itinerary'
-                      ? 'bg-slate-900 text-white shadow-2xs'
-                      : 'bg-white border border-slate-200 text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Itinerary &amp; Voting ({selected.items.length})
-                </button>
-                <button
-                  onClick={() => setActiveTab('expenses')}
-                  className={`px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer ${
-                    activeTab === 'expenses'
-                      ? 'bg-slate-900 text-white shadow-2xs'
-                      : 'bg-white border border-slate-200 text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <Wallet className="w-3.5 h-3.5" />
-                  Split Expenses ({selected.expenses.length})
-                </button>
-              </div>
-
-              {activeTab === 'itinerary' ? (
-                <div className="space-y-4">
-                  <form onSubmit={handleAddItem} className="flex flex-wrap gap-2 bg-white border border-slate-200/90 rounded-2xl p-3.5 shadow-2xs">
-                    <input
-                      value={itemTitle}
-                      onChange={(e) => setItemTitle(e.target.value)}
-                      placeholder="Suggest a custom stop..."
-                      className="flex-1 min-w-[180px] px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900 focus:bg-white focus:outline-none focus:border-rose-600"
-                    />
-                    <input
-                      type="number"
-                      min={1}
-                      max={selected.days}
-                      value={itemDay}
-                      onChange={(e) => setItemDay(Number(e.target.value))}
-                      className="w-20 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900"
-                    />
-                    <input
-                      type="number"
-                      value={itemCost}
-                      onChange={(e) => setItemCost(e.target.value)}
-                      placeholder="Cost ₹"
-                      className="w-24 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900"
-                    />
-                    <button className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-xs text-white font-semibold transition cursor-pointer">
-                      + Add Stop
-                    </button>
-                  </form>
-
-                  <div className="space-y-2.5">
-                    {selected.items.map((item) => (
+                {selected.weather.length > 0 && (
+                  <div className="flex items-center gap-2 overflow-x-auto">
+                    {selected.weather.slice(0, 5).map((w, idx) => (
                       <div
-                        key={item.id}
-                        className="p-4 rounded-2xl bg-white border border-slate-200/90 flex flex-wrap sm:flex-nowrap items-start justify-between gap-4 shadow-2xs"
+                        key={w.date}
+                        className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-50 border border-slate-200/70 text-[11px] font-medium text-slate-700 whitespace-nowrap"
                       >
-                        <div>
-                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                            <span className="px-2.5 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 font-semibold">
-                              Day {item.dayNumber} · {item.timeSlot}
-                            </span>
-                            <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 font-medium">
-                              {item.category}
-                            </span>
-                            {item.indoor && (
-                              <span className="px-2.5 py-0.5 rounded-full bg-sky-50 text-sky-700 border border-sky-200 font-medium">
-                                Indoor
-                              </span>
-                            )}
-                          </div>
-                          <div className="font-semibold text-sm text-slate-900 mt-2">{item.title}</div>
-                          <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">{item.description}</p>
-                        </div>
-
-                        <div className="flex items-center gap-2 shrink-0">
-                          <span className="text-xs font-bold text-teal-700 mr-1">
-                            ₹{item.estimatedCostInr.toLocaleString()}
-                          </span>
-                          <button
-                            onClick={() => handleVote(item.id)}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-medium transition cursor-pointer ${
-                              item.votedByMe
-                                ? 'bg-teal-50 border-teal-300 text-teal-700'
-                                : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
-                            }`}
-                          >
-                            <ThumbsUp className="w-3 h-3" />
-                            {item.voteCount}
-                          </button>
-                          <button
-                            onClick={() => handleLock(item.id)}
-                            title="Lock item so re-plan keeps it"
-                            className={`p-1.5 rounded-xl border transition cursor-pointer ${
-                              item.locked
-                                ? 'bg-amber-50 border-amber-300 text-amber-700'
-                                : 'bg-slate-50 border-slate-200 text-slate-400 hover:text-slate-700'
-                            }`}
-                          >
-                            {item.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
-                          </button>
-                        </div>
+                        {w.rainy ? (
+                          <CloudRain className="w-3 h-3 text-sky-600" />
+                        ) : (
+                          <Sun className="w-3 h-3 text-amber-500" />
+                        )}
+                        <span>D{idx + 1}</span>
+                        <span className="font-semibold">{Math.round(w.maxTempC)}°</span>
                       </div>
                     ))}
                   </div>
-                </div>
-              ) : (
-                <div className="grid md:grid-cols-2 gap-4">
-                  <div className="bg-white border border-slate-200/90 rounded-2xl p-5 space-y-3 shadow-2xs">
-                    <div className="font-semibold text-sm text-slate-900">Log Group Expense</div>
-                    <form onSubmit={handleAddExpense} className="flex gap-2">
-                      <input
-                        required
-                        value={expDesc}
-                        onChange={(e) => setExpDesc(e.target.value)}
-                        placeholder="e.g. Beach Shack Dinner"
-                        className="flex-1 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900 focus:bg-white focus:outline-none focus:border-rose-600"
-                      />
-                      <input
-                        required
-                        type="number"
-                        value={expAmount}
-                        onChange={(e) => setExpAmount(e.target.value)}
-                        placeholder="₹ Amount"
-                        className="w-24 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900"
-                      />
-                      <button className="px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold cursor-pointer">
-                        Add
-                      </button>
-                    </form>
-                    <div className="space-y-2 pt-2">
-                      {selected.expenses.map((ex) => (
-                        <div
-                          key={ex.id}
-                          className="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200/70 text-xs"
+                )}
+              </div>
+            </section>
+
+            {activeTab === 'expenses' ? (
+              <ExpenseView
+                trip={selected}
+                onAddExpense={async (desc, amount, cat) => {
+                  const updated = await api.addExpense(user.token, selected.id, {
+                    description: desc,
+                    amountInr: amount,
+                    category: cat,
+                    idempotencyKey: `exp-${user.userId}-${Date.now()}`,
+                  });
+                  syncSelected(updated);
+                  showToast('Expense logged & balances updated');
+                }}
+                onToggleSettled={async (expenseId) => {
+                  syncSelected(await api.toggleExpenseSettled(user.token, selected.id, expenseId));
+                }}
+                onDeleteExpense={async (expenseId) => {
+                  syncSelected(await api.deleteExpense(user.token, selected.id, expenseId));
+                  showToast('Expense removed');
+                }}
+              />
+            ) : (
+              <div className="grid lg:grid-cols-12 gap-6 items-start">
+                {/* Left Itinerary Column */}
+                <div className="lg:col-span-7 space-y-5">
+                  {/* Day filter & Drop targets */}
+                  <div className="flex flex-wrap items-center gap-2 no-print">
+                    <button
+                      onClick={() => setActiveDay('ALL')}
+                      className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
+                        activeDay === 'ALL'
+                          ? 'bg-slate-900 text-white'
+                          : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      All Days
+                    </button>
+                    {days.map((d) => {
+                      const metric = selected.dayRoutes?.find((r) => r.dayNumber === d);
+                      return (
+                        <button
+                          key={d}
+                          onClick={() => setActiveDay(d)}
+                          onDragOver={(e) => e.preventDefault()}
+                          onDrop={() => handleDropOnDay(d)}
+                          className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
+                            activeDay === d
+                              ? 'bg-slate-900 text-white'
+                              : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                          }`}
                         >
-                          <div>
-                            <div className="font-semibold text-slate-900">{ex.description}</div>
-                            <div className="text-[11px] text-slate-500">Paid by {ex.paidByName}</div>
-                          </div>
-                          <span className="font-bold text-teal-700">₹{ex.amountInr.toLocaleString()}</span>
-                        </div>
-                      ))}
-                    </div>
+                          Day {d}
+                          {metric && metric.distanceKm > 0 && (
+                            <span className="text-[10px] opacity-70">{metric.distanceKm} km</span>
+                          )}
+                        </button>
+                      );
+                    })}
                   </div>
 
-                  <div className="bg-white border border-slate-200/90 rounded-2xl p-5 space-y-3 shadow-2xs">
-                    <div className="font-semibold text-sm text-slate-900">Simplified Settlements</div>
-                    {selected.settlements.length === 0 ? (
-                      <p className="text-xs text-slate-500">All settled up!</p>
-                    ) : (
-                      selected.settlements.map((s, idx) => (
+                  {/* Day Groups */}
+                  {days
+                    .filter((d) => activeDay === 'ALL' || activeDay === d)
+                    .map((dayNum) => {
+                      const dayItems = visibleItems.filter((i) => i.dayNumber === dayNum);
+                      const metric = selected.dayRoutes?.find((r) => r.dayNumber === dayNum);
+                      return (
                         <div
-                          key={idx}
-                          className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/70 flex items-center justify-between text-xs"
+                          key={dayNum}
+                          onDragOver={(e) => e.preventDefault()}
+                          onDrop={() => handleDropOnDay(dayNum)}
+                          className="space-y-3"
                         >
-                          <span className="text-slate-700">
-                            <strong className="text-rose-700">{s.fromUser}</strong> pays{' '}
-                            <strong className="text-emerald-700">{s.toUser}</strong>
-                          </span>
-                          <span className="font-bold text-slate-900">₹{s.amountInr.toLocaleString()}</span>
+                          <div className="flex items-center justify-between gap-2 px-1">
+                            <div className="flex items-center gap-2.5">
+                              <h2 className="text-sm font-bold text-slate-900">Day {dayNum}</h2>
+                              {metric && (
+                                <span className="text-[11px] font-medium text-slate-500">
+                                  {metric.stopCount} stops · {metric.distanceKm} km · ~{metric.estimatedTravelMinutes} min transit
+                                </span>
+                              )}
+                            </div>
+                            {dayItems.length > 2 && (
+                              <button
+                                onClick={() => handleOptimizeDay(dayNum)}
+                                disabled={optimizingDay === dayNum}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 border border-teal-200/80 text-teal-700 text-[11px] font-semibold transition cursor-pointer no-print disabled:opacity-60"
+                              >
+                                <Route className="w-3 h-3" />
+                                {optimizingDay === dayNum ? 'Optimizing...' : 'Optimize Route'}
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="space-y-2.5">
+                            {dayItems.map((item, idx) => (
+                              <div
+                                key={item.id}
+                                draggable
+                                onDragStart={() => setDragItemId(item.id)}
+                                onDragEnd={() => setDragItemId(null)}
+                                onMouseEnter={() => setHighlightedItemId(item.id)}
+                                onMouseLeave={() => setHighlightedItemId(null)}
+                                className={`bg-white rounded-2xl border p-4 transition shadow-2xs ${
+                                  highlightedItemId === item.id
+                                    ? 'border-rose-300 shadow-sm'
+                                    : item.locked
+                                    ? 'border-teal-200/90 bg-teal-50/15'
+                                    : 'border-slate-200/80 hover:border-slate-300'
+                                }`}
+                              >
+                                <div className="flex items-start gap-3">
+                                  <div className="flex flex-col items-center gap-1 pt-0.5 shrink-0 no-print">
+                                    <GripVertical className="w-3.5 h-3.5 text-slate-300 cursor-grab active:cursor-grabbing" />
+                                    <span className="w-5 h-5 rounded-full bg-slate-900 text-white text-[10px] font-bold flex items-center justify-center">
+                                      {idx + 1}
+                                    </span>
+                                  </div>
+
+                                  <div className="flex-1 min-w-0 space-y-1">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <div className="flex items-center gap-2">
+                                        <span className="text-[10px] font-bold uppercase tracking-wider text-rose-600">
+                                          {item.timeSlot}
+                                        </span>
+                                        <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                                          {item.indoor ? 'Indoor' : 'Outdoor'}
+                                        </span>
+                                        {item.locked && (
+                                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-teal-100 text-teal-800">
+                                            Locked
+                                          </span>
+                                        )}
+                                      </div>
+                                      <span className="text-xs font-bold text-slate-900">
+                                        ₹{Math.round(item.estimatedCostInr).toLocaleString()}
+                                      </span>
+                                    </div>
+                                    <h3 className="text-sm font-bold text-slate-900">{item.title}</h3>
+                                    {item.description && (
+                                      <p className="text-xs text-slate-500 leading-relaxed">{item.description}</p>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2 no-print">
+                                  <div className="flex items-center gap-1.5">
+                                    <button
+                                      onClick={async () =>
+                                        syncSelected(await api.toggleVote(user.token, selected.id, item.id))
+                                      }
+                                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
+                                        item.votedByMe
+                                          ? 'bg-rose-50 border-rose-200 text-rose-700'
+                                          : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                                      }`}
+                                    >
+                                      <ThumbsUp className="w-3 h-3" /> {item.voteCount}
+                                    </button>
+                                    <button
+                                      onClick={async () =>
+                                        syncSelected(await api.toggleLock(user.token, selected.id, item.id))
+                                      }
+                                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
+                                        item.locked
+                                          ? 'bg-teal-50 border-teal-200 text-teal-700'
+                                          : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                                      }`}
+                                    >
+                                      {item.locked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+                                      {item.locked ? 'Locked' : 'Lock'}
+                                    </button>
+                                  </div>
+                                  <button
+                                    onClick={async () => {
+                                      syncSelected(await api.deleteItem(user.token, selected.id, item.id));
+                                      showToast('Removed stop');
+                                    }}
+                                    title="Remove stop"
+                                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
                         </div>
-                      ))
+                      );
+                    })}
+
+                  {/* Quick Add Stop Form */}
+                  <form
+                    onSubmit={handleAddItem}
+                    className="bg-white rounded-3xl border border-slate-200/80 p-5 shadow-xs space-y-3 no-print"
+                  >
+                    <div className="text-xs font-bold text-slate-900">Add Custom Stop</div>
+                    <div className="grid sm:grid-cols-12 gap-2.5">
+                      <input
+                        value={itemTitle}
+                        onChange={(e) => setItemTitle(e.target.value)}
+                        placeholder="e.g. Sunset kayaking at Cola Beach"
+                        className="sm:col-span-5 px-3.5 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-400"
+                        required
+                      />
+                      <select
+                        value={itemDay}
+                        onChange={(e) => setItemDay(Number(e.target.value))}
+                        className="sm:col-span-2 px-2.5 py-2 rounded-xl border border-slate-200 text-xs bg-white"
+                      >
+                        {days.map((d) => (
+                          <option key={d} value={d}>
+                            Day {d}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={itemSlot}
+                        onChange={(e) => setItemSlot(e.target.value)}
+                        className="sm:col-span-3 px-2.5 py-2 rounded-xl border border-slate-200 text-xs bg-white"
+                      >
+                        {TIME_SLOTS.map((s) => (
+                          <option key={s} value={s}>
+                            {s}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="number"
+                        min="0"
+                        value={itemCost}
+                        onChange={(e) => setItemCost(e.target.value)}
+                        placeholder="₹"
+                        className="sm:col-span-2 px-3 py-2 rounded-xl border border-slate-200 text-xs"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={itemIndoor}
+                          onChange={(e) => setItemIndoor(e.target.checked)}
+                          className="rounded border-slate-300"
+                        />
+                        Indoor / Rain-safe
+                      </label>
+                      <button
+                        type="submit"
+                        className="inline-flex items-center gap-1 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" /> Add Stop
+                      </button>
+                    </div>
+                  </form>
+                </div>
+
+                {/* Right Sticky Map + Live Activity Column */}
+                <div className="lg:col-span-5 lg:sticky lg:top-24 space-y-5">
+                  <TripMap
+                    centerLat={selected.latitude}
+                    centerLon={selected.longitude}
+                    items={selected.items}
+                    activeDay={activeDay}
+                    highlightedItemId={highlightedItemId}
+                    onSelectItem={setHighlightedItemId}
+                    heightClass="h-[380px]"
+                  />
+
+                  <div className="bg-white rounded-3xl border border-slate-200/80 p-5 shadow-xs space-y-3 no-print">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-xs font-bold text-slate-900 flex items-center gap-1.5 uppercase tracking-wider">
+                        <Activity className="w-3.5 h-3.5 text-teal-600" />
+                        Live Activity
+                      </h3>
+                      <span className="text-[11px] text-slate-400">
+                        {selected.recentActivity?.length || 0} events
+                      </span>
+                    </div>
+                    {!selected.recentActivity || selected.recentActivity.length === 0 ? (
+                      <div className="text-xs text-slate-400 py-2">
+                        Actions like locking, optimizing, and logging expenses appear here live.
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5 max-h-56 overflow-y-auto pr-1">
+                        {selected.recentActivity.slice(0, 8).map((log) => (
+                          <div key={log.id} className="text-xs flex items-start gap-2.5">
+                            <span className="w-1.5 h-1.5 rounded-full bg-teal-500 mt-1.5 shrink-0" />
+                            <div className="min-w-0">
+                              <span className="font-semibold text-slate-900">{log.actorName}</span>{' '}
+                              <span className="text-slate-600">{log.message}</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
                     )}
                   </div>
                 </div>
-              )}
-            </div>
-          )}
-        </div>
+              </div>
+            )}
+          </>
+        )}
       </main>
+
+      {/* New Trip Modal */}
+      {showNewTrip && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 backdrop-blur-xs p-4">
+          <form
+            onSubmit={handleCreateTrip}
+            className="bg-white rounded-3xl border border-slate-200 shadow-2xl max-w-lg w-full p-6 space-y-5"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-bold text-slate-900">Create AI Trip</h2>
+              <button
+                type="button"
+                onClick={() => setShowNewTrip(false)}
+                className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div className="flex flex-wrap gap-1.5">
+                {QUICK_DESTINATIONS.map((dest) => (
+                  <button
+                    key={dest}
+                    type="button"
+                    onClick={() =>
+                      setNewTrip((prev) => ({
+                        ...prev,
+                        destination: dest,
+                        title: prev.title || `${dest} Escape`,
+                      }))
+                    }
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border cursor-pointer transition ${
+                      newTrip.destination === dest
+                        ? 'bg-rose-600 border-rose-600 text-white'
+                        : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    {dest}
+                  </button>
+                ))}
+              </div>
+
+              <input
+                value={newTrip.title}
+                onChange={(e) => setNewTrip({ ...newTrip, title: e.target.value })}
+                placeholder="Trip title (e.g. Goa Long Weekend)"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm"
+                required
+              />
+              <input
+                value={newTrip.destination}
+                onChange={(e) => setNewTrip({ ...newTrip, destination: e.target.value })}
+                placeholder="Destination"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm"
+                required
+              />
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">Days</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="14"
+                    value={newTrip.days}
+                    onChange={(e) => setNewTrip({ ...newTrip, days: Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">Budget (₹)</label>
+                  <input
+                    type="number"
+                    min="1000"
+                    value={newTrip.budgetInr}
+                    onChange={(e) => setNewTrip({ ...newTrip, budgetInr: Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">Pace</label>
+                  <select
+                    value={newTrip.pace}
+                    onChange={(e) => setNewTrip({ ...newTrip, pace: e.target.value })}
+                    className="w-full px-2.5 py-2 rounded-xl border border-slate-200 text-sm bg-white"
+                  >
+                    <option value="RELAXED">Relaxed</option>
+                    <option value="BALANCED">Balanced</option>
+                    <option value="PACKED">Packed</option>
+                  </select>
+                </div>
+              </div>
+              <input
+                value={newTrip.interests}
+                onChange={(e) => setNewTrip({ ...newTrip, interests: e.target.value })}
+                placeholder="Interests (e.g. Beaches, Cafes, Architecture)"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowNewTrip(false)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={creatingTrip}
+                className="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+              >
+                {creatingTrip ? 'Generating Plan...' : 'Generate Trip'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

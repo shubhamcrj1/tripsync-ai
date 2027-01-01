@@ -43,6 +43,15 @@ public class ItineraryItem {
     @Column(nullable = false)
     private boolean locked = false;
 
+    @Column(name = "sort_order", nullable = false)
+    private int sortOrder = 0;
+
+    @Column(name = "duration_minutes", nullable = false)
+    private int durationMinutes = 90;
+
+    @Column(columnDefinition = "TEXT")
+    private String notes;
+
     @Version
     @Column(nullable = false)
     private Long version = 0L;
@@ -72,5 +81,11 @@ public class ItineraryItem {
     public void setVoteCount(int voteCount) { this.voteCount = voteCount; }
     public boolean isLocked() { return locked; }
     public void setLocked(boolean locked) { this.locked = locked; }
+    public int getSortOrder() { return sortOrder; }
+    public void setSortOrder(int sortOrder) { this.sortOrder = sortOrder; }
+    public int getDurationMinutes() { return durationMinutes; }
+    public void setDurationMinutes(int durationMinutes) { this.durationMinutes = durationMinutes; }
+    public String getNotes() { return notes; }
+    public void setNotes(String notes) { this.notes = notes; }
     public Long getVersion() { return version; }
 }

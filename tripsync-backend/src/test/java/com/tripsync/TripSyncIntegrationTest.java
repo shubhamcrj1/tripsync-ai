@@ -78,7 +78,25 @@ class TripSyncIntegrationTest {
         assertThat(afterDupJson.get("expenses").size()).isEqualTo(1);
         assertThat(afterDupJson.get("settlements").size()).isEqualTo(1);
 
-        // 5. Rainy-day re-plan preserves locked item + generates indoor items
+        // 5. Replan preview does not mutate state and returns budget delta
+        String previewResp = mockMvc.perform(post("/api/v1/trips/" + tripId + "/replan/preview")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"rainyDayFallback\":true}"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        JsonNode preview = objectMapper.readTree(previewResp);
+        assertThat(preview.get("keptLockedCount").asInt()).isEqualTo(1);
+        assertThat(preview.get("addedItems").size()).isGreaterThan(0);
+
+        // 6. Optimize Day 1 route
+        String optResp = mockMvc.perform(post("/api/v1/trips/" + tripId + "/days/1/optimize")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(objectMapper.readTree(optResp).get("dayNumber").asInt()).isEqualTo(1);
+
+        // 7. Rainy-day re-plan preserves locked item + generates indoor items
         String replanResp = mockMvc.perform(post("/api/v1/trips/" + tripId + "/replan")
                         .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -87,5 +105,19 @@ class TripSyncIntegrationTest {
                 .andReturn().getResponse().getContentAsString();
         JsonNode replanned = objectMapper.readTree(replanResp);
         assertThat(replanned.get("items").size()).isGreaterThan(1);
+        assertThat(replanned.get("recentActivity").size()).isGreaterThan(0);
+
+        // 8. Public read-only shared link works without auth header
+        String shareCode = replanned.get("shareCode").asText();
+        assertThat(shareCode).isNotBlank();
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/v1/trips/shared/" + shareCode))
+                .andExpect(status().isOk());
+
+        // 9. ICS calendar export returns RFC 5545 calendar content
+        String ics = mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/v1/trips/" + tripId + "/export/ics")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(ics).contains("BEGIN:VCALENDAR").contains("BEGIN:VEVENT");
     }
 }

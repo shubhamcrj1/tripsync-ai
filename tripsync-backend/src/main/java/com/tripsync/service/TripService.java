@@ -9,21 +9,27 @@ import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.util.List;
-import java.util.Set;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.util.*;
 import java.util.stream.Collectors;
 
 @Service
 public class TripService {
 
+    private static final List<String> SLOT_ORDER = List.of("MORNING", "AFTERNOON", "EVENING");
+
     private final TripRepository tripRepository;
     private final ItineraryItemRepository itemRepository;
     private final ItemVoteRepository voteRepository;
     private final TripExpenseRepository expenseRepository;
+    private final TripActivityLogRepository activityLogRepository;
     private final UserRepository userRepository;
     private final AiTripPlannerRouter plannerRouter;
     private final WeatherService weatherService;
     private final ExpenseSettlementService settlementService;
+    private final RouteOptimizerService routeOptimizerService;
     private final SimpMessagingTemplate messagingTemplate;
 
     public TripService(
@@ -31,20 +37,24 @@ public class TripService {
             ItineraryItemRepository itemRepository,
             ItemVoteRepository voteRepository,
             TripExpenseRepository expenseRepository,
+            TripActivityLogRepository activityLogRepository,
             UserRepository userRepository,
             AiTripPlannerRouter plannerRouter,
             WeatherService weatherService,
             ExpenseSettlementService settlementService,
+            RouteOptimizerService routeOptimizerService,
             SimpMessagingTemplate messagingTemplate
     ) {
         this.tripRepository = tripRepository;
         this.itemRepository = itemRepository;
         this.voteRepository = voteRepository;
         this.expenseRepository = expenseRepository;
+        this.activityLogRepository = activityLogRepository;
         this.userRepository = userRepository;
         this.plannerRouter = plannerRouter;
         this.weatherService = weatherService;
         this.settlementService = settlementService;
+        this.routeOptimizerService = routeOptimizerService;
         this.messagingTemplate = messagingTemplate;
     }
 
@@ -64,6 +74,7 @@ public class TripService {
         trip.setInterests(req.interests());
         trip.setAiProviderUsed(planner.getProviderName());
         trip.setCreatedBy(user);
+        trip.setShareCode(generateShareCode());
         trip = tripRepository.save(trip);
 
         var planned = planner.generateItinerary(
@@ -75,6 +86,7 @@ public class TripService {
             trip.setLongitude(avgLon);
             tripRepository.save(trip);
         }
+        Map<Integer, Integer> dayCounter = new HashMap<>();
         for (var act : planned) {
             ItineraryItem item = new ItineraryItem();
             item.setTrip(trip);
@@ -87,9 +99,52 @@ public class TripService {
             item.setLongitude(act.longitude());
             item.setEstimatedCostInr(act.estimatedCostInr());
             item.setIndoor(act.indoor());
+            item.setSortOrder(dayCounter.merge(act.dayNumber(), 1, Integer::sum) - 1);
+            item.setDurationMinutes(90);
             itemRepository.save(item);
         }
+        recordActivity(trip, user.getFullName(), "TRIP_CREATED",
+                "Created \"" + trip.getTitle() + "\" with " + planned.size() + " AI-planned stops.");
         return getTripDetail(user, trip.getId());
+    }
+
+    @Transactional(readOnly = true)
+    public ReplanPreviewDto previewReplan(Long tripId, ReplanRequest req) {
+        Trip trip = tripRepository.findById(tripId)
+                .orElseThrow(() -> new IllegalArgumentException("Trip not found: " + tripId));
+        double targetBudget = req.newBudgetInr() != null ? req.newBudgetInr() : trip.getBudgetInr();
+        String targetPace = (req.newPace() != null && !req.newPace().isBlank())
+                ? req.newPace().toUpperCase() : trip.getPace();
+
+        List<ItineraryItem> currentItems = itemRepository.findByTripIdOrderByDayNumberAscSortOrderAscIdAsc(tripId);
+        List<ItineraryItem> locked = currentItems.stream().filter(ItineraryItem::isLocked).toList();
+        List<ItineraryItem> unlocked = currentItems.stream().filter(i -> !i.isLocked()).toList();
+
+        double lockedCost = locked.stream().mapToDouble(ItineraryItem::getEstimatedCostInr).sum();
+        double currentCost = currentItems.stream().mapToDouble(ItineraryItem::getEstimatedCostInr).sum();
+
+        AiTripPlanner planner = plannerRouter.resolve();
+        var proposed = planner.generateItinerary(
+                trip.getDestination(), trip.getDays(), targetBudget, targetPace, trip.getInterests(), req.rainyDayFallback());
+
+        double proposedUnlockedCost = proposed.stream().mapToDouble(AiTripPlanner.PlannedActivity::estimatedCostInr).sum();
+        double proposedCost = Math.round((lockedCost + proposedUnlockedCost) * 100.0) / 100.0;
+        double delta = Math.round((proposedCost - currentCost) * 100.0) / 100.0;
+
+        String reason = req.rainyDayFallback()
+                ? "Swaps outdoor activities for weather-safe indoor alternatives while keeping " + locked.size() + " locked stop(s)."
+                : "Optimizes unlocked stops toward ₹" + Math.round(targetBudget) + " budget and " + targetPace + " pace.";
+
+        List<ReplanDiffItemDto> removed = unlocked.stream()
+                .map(i -> new ReplanDiffItemDto(i.getDayNumber(), i.getTimeSlot(), i.getTitle(),
+                        i.getCategory(), i.getEstimatedCostInr(), i.isIndoor()))
+                .toList();
+        List<ReplanDiffItemDto> added = proposed.stream()
+                .map(a -> new ReplanDiffItemDto(a.dayNumber(), a.timeSlot(), a.title(),
+                        a.category(), a.estimatedCostInr(), a.indoor()))
+                .toList();
+
+        return new ReplanPreviewDto(reason, currentCost, proposedCost, delta, locked.size(), removed, added);
     }
 
     @Transactional
@@ -104,12 +159,12 @@ public class TripService {
         trip.setAiProviderUsed(planner.getProviderName());
         tripRepository.save(trip);
 
-        // Keep locked items; replace unlocked items with re-planned schedule
         itemRepository.deleteByTripIdAndLockedFalse(tripId);
         var planned = planner.generateItinerary(
                 trip.getDestination(), trip.getDays(), trip.getBudgetInr(),
                 trip.getPace(), trip.getInterests(), req.rainyDayFallback());
 
+        Map<Integer, Integer> dayCounter = new HashMap<>();
         for (var act : planned) {
             ItineraryItem item = new ItineraryItem();
             item.setTrip(trip);
@@ -122,18 +177,25 @@ public class TripService {
             item.setLongitude(act.longitude());
             item.setEstimatedCostInr(act.estimatedCostInr());
             item.setIndoor(act.indoor());
+            item.setSortOrder(10 + dayCounter.merge(act.dayNumber(), 1, Integer::sum));
+            item.setDurationMinutes(90);
             itemRepository.save(item);
         }
 
-        TripDetailDto detail = getTripDetail(user, tripId);
-        broadcastUpdate(tripId, "TRIP_REPLANNED");
-        return detail;
+        String msg = req.rainyDayFallback()
+                ? "Applied rainy-day indoor re-plan (locked stops preserved)."
+                : "Re-planned itinerary toward ₹" + Math.round(trip.getBudgetInr()) + " budget.";
+        recordActivity(trip, user.getFullName(), "TRIP_REPLANNED", msg);
+        broadcastEvent(tripId, "TRIP_REPLANNED", user.getFullName(), msg);
+        return getTripDetail(user, tripId);
     }
 
     @Transactional
     public TripDetailDto addItem(User user, Long tripId, AddItemRequest req) {
         Trip trip = tripRepository.findById(tripId)
                 .orElseThrow(() -> new IllegalArgumentException("Trip not found: " + tripId));
+        List<ItineraryItem> existingDay = itemRepository.findByTripIdAndDayNumberOrderBySortOrderAscIdAsc(tripId, req.dayNumber());
+
         ItineraryItem item = new ItineraryItem();
         item.setTrip(trip);
         item.setDayNumber(req.dayNumber());
@@ -145,10 +207,85 @@ public class TripService {
         item.setLongitude(req.longitude() != null ? req.longitude() : trip.getLongitude());
         item.setEstimatedCostInr(req.estimatedCostInr());
         item.setIndoor(req.indoor());
+        item.setSortOrder(existingDay.size());
+        item.setDurationMinutes(req.durationMinutes() != null ? req.durationMinutes() : 90);
+        item.setNotes(req.notes());
         itemRepository.save(item);
 
-        broadcastUpdate(tripId, "ITEM_ADDED");
+        String msg = "Added \"" + item.getTitle() + "\" to Day " + item.getDayNumber() + ".";
+        recordActivity(trip, user.getFullName(), "ITEM_ADDED", msg);
+        broadcastEvent(tripId, "ITEM_ADDED", user.getFullName(), msg);
         return getTripDetail(user, tripId);
+    }
+
+    @Transactional
+    public TripDetailDto updateItem(User user, Long tripId, Long itemId, UpdateItemRequest req) {
+        ItineraryItem item = itemRepository.findById(itemId)
+                .orElseThrow(() -> new IllegalArgumentException("Item not found: " + itemId));
+        if (!item.getTrip().getId().equals(tripId)) {
+            throw new IllegalArgumentException("Item does not belong to trip " + tripId);
+        }
+
+        if (req.dayNumber() != null) item.setDayNumber(req.dayNumber());
+        if (req.timeSlot() != null && !req.timeSlot().isBlank()) item.setTimeSlot(req.timeSlot().toUpperCase());
+        if (req.sortOrder() != null) item.setSortOrder(req.sortOrder());
+        if (req.title() != null && !req.title().isBlank()) item.setTitle(req.title());
+        if (req.description() != null) item.setDescription(req.description());
+        if (req.category() != null && !req.category().isBlank()) item.setCategory(req.category().toUpperCase());
+        if (req.estimatedCostInr() != null) item.setEstimatedCostInr(req.estimatedCostInr());
+        if (req.indoor() != null) item.setIndoor(req.indoor());
+        if (req.durationMinutes() != null) item.setDurationMinutes(req.durationMinutes());
+        if (req.notes() != null) item.setNotes(req.notes());
+        itemRepository.save(item);
+
+        String msg = "Updated \"" + item.getTitle() + "\" (Day " + item.getDayNumber() + " · " + item.getTimeSlot() + ").";
+        recordActivity(item.getTrip(), user.getFullName(), "ITEM_UPDATED", msg);
+        broadcastEvent(tripId, "ITEM_UPDATED", user.getFullName(), msg);
+        return getTripDetail(user, tripId);
+    }
+
+    @Transactional
+    public TripDetailDto deleteItem(User user, Long tripId, Long itemId) {
+        ItineraryItem item = itemRepository.findById(itemId)
+                .orElseThrow(() -> new IllegalArgumentException("Item not found: " + itemId));
+        if (!item.getTrip().getId().equals(tripId)) {
+            throw new IllegalArgumentException("Item does not belong to trip " + tripId);
+        }
+        String title = item.getTitle();
+        Trip trip = item.getTrip();
+        itemRepository.delete(item);
+
+        String msg = "Removed \"" + title + "\" from the itinerary.";
+        recordActivity(trip, user.getFullName(), "ITEM_DELETED", msg);
+        broadcastEvent(tripId, "ITEM_DELETED", user.getFullName(), msg);
+        return getTripDetail(user, tripId);
+    }
+
+    @Transactional
+    public RouteOptimizeResponse optimizeDayRoute(User user, Long tripId, int dayNumber) {
+        Trip trip = tripRepository.findById(tripId)
+                .orElseThrow(() -> new IllegalArgumentException("Trip not found: " + tripId));
+        List<ItineraryItem> dayItems = itemRepository.findByTripIdAndDayNumberOrderBySortOrderAscIdAsc(tripId, dayNumber);
+        RouteOptimizerService.RouteResult result = routeOptimizerService.optimize(dayItems);
+
+        List<ItineraryItem> ordered = result.ordered();
+        for (int i = 0; i < ordered.size(); i++) {
+            ItineraryItem item = ordered.get(i);
+            item.setSortOrder(i);
+            // Map stops sequentially onto Morning / Afternoon / Evening
+            int slotIdx = Math.min(SLOT_ORDER.size() - 1,
+                    (int) Math.floor((double) i * SLOT_ORDER.size() / Math.max(1, ordered.size())));
+            item.setTimeSlot(SLOT_ORDER.get(slotIdx));
+            itemRepository.save(item);
+        }
+
+        String msg = result.savedKm() > 0.05
+                ? "Optimized Day " + dayNumber + " route — saved " + result.savedKm() + " km."
+                : "Verified Day " + dayNumber + " route is already optimal.";
+        recordActivity(trip, user.getFullName(), "DAY_OPTIMIZED", msg);
+        broadcastEvent(tripId, "DAY_OPTIMIZED", user.getFullName(), msg);
+        return new RouteOptimizeResponse(dayNumber, result.beforeKm(), result.afterKm(), result.savedKm(),
+                getTripDetail(user, tripId));
     }
 
     @Transactional
@@ -157,16 +294,20 @@ public class TripService {
                 .orElseThrow(() -> new IllegalArgumentException("Item not found: " + itemId));
 
         var existing = voteRepository.findByItemIdAndUserId(itemId, user.getId());
+        String verb;
         if (existing.isPresent()) {
             voteRepository.delete(existing.get());
             item.setVoteCount(Math.max(0, item.getVoteCount() - 1));
+            verb = "removed vote on";
         } else {
             voteRepository.save(new ItemVote(itemId, user.getId()));
             item.setVoteCount(item.getVoteCount() + 1);
+            verb = "upvoted";
         }
         itemRepository.save(item);
 
-        broadcastUpdate(tripId, "VOTE_UPDATED");
+        String msg = verb + " \"" + item.getTitle() + "\".";
+        broadcastEvent(tripId, "VOTE_UPDATED", user.getFullName(), msg);
         return getTripDetail(user, tripId);
     }
 
@@ -176,7 +317,10 @@ public class TripService {
                 .orElseThrow(() -> new IllegalArgumentException("Item not found: " + itemId));
         item.setLocked(!item.isLocked());
         itemRepository.save(item);
-        broadcastUpdate(tripId, "LOCK_UPDATED");
+
+        String msg = (item.isLocked() ? "Locked" : "Unlocked") + " \"" + item.getTitle() + "\".";
+        recordActivity(item.getTrip(), user.getFullName(), "LOCK_UPDATED", msg);
+        broadcastEvent(tripId, "LOCK_UPDATED", user.getFullName(), msg);
         return getTripDetail(user, tripId);
     }
 
@@ -193,17 +337,96 @@ public class TripService {
         expense.setPaidBy(user);
         expense.setDescription(req.description());
         expense.setAmountInr(req.amountInr());
+        expense.setCategory(req.category() != null && !req.category().isBlank()
+                ? req.category().toUpperCase() : "GENERAL");
         expense.setIdempotencyKey(req.idempotencyKey());
         expenseRepository.save(expense);
 
-        broadcastUpdate(tripId, "EXPENSE_ADDED");
+        String msg = "Logged ₹" + Math.round(expense.getAmountInr()) + " for \"" + expense.getDescription() + "\".";
+        recordActivity(trip, user.getFullName(), "EXPENSE_ADDED", msg);
+        broadcastEvent(tripId, "EXPENSE_ADDED", user.getFullName(), msg);
         return getTripDetail(user, tripId);
+    }
+
+    @Transactional
+    public TripDetailDto toggleExpenseSettled(User user, Long tripId, Long expenseId) {
+        TripExpense expense = expenseRepository.findById(expenseId)
+                .orElseThrow(() -> new IllegalArgumentException("Expense not found: " + expenseId));
+        if (!expense.getTrip().getId().equals(tripId)) {
+            throw new IllegalArgumentException("Expense does not belong to trip " + tripId);
+        }
+        expense.setSettled(!expense.isSettled());
+        expenseRepository.save(expense);
+
+        String msg = (expense.isSettled() ? "Marked settled: " : "Reopened: ") + "\"" + expense.getDescription() + "\".";
+        recordActivity(expense.getTrip(), user.getFullName(), "EXPENSE_SETTLED", msg);
+        broadcastEvent(tripId, "EXPENSE_SETTLED", user.getFullName(), msg);
+        return getTripDetail(user, tripId);
+    }
+
+    @Transactional
+    public TripDetailDto deleteExpense(User user, Long tripId, Long expenseId) {
+        TripExpense expense = expenseRepository.findById(expenseId)
+                .orElseThrow(() -> new IllegalArgumentException("Expense not found: " + expenseId));
+        if (!expense.getTrip().getId().equals(tripId)) {
+            throw new IllegalArgumentException("Expense does not belong to trip " + tripId);
+        }
+        Trip trip = expense.getTrip();
+        String desc = expense.getDescription();
+        expenseRepository.delete(expense);
+
+        String msg = "Removed expense \"" + desc + "\".";
+        recordActivity(trip, user.getFullName(), "EXPENSE_DELETED", msg);
+        broadcastEvent(tripId, "EXPENSE_DELETED", user.getFullName(), msg);
+        return getTripDetail(user, tripId);
+    }
+
+    @Transactional
+    public String exportTripIcs(Long tripId) {
+        Trip trip = tripRepository.findById(tripId)
+                .orElseThrow(() -> new IllegalArgumentException("Trip not found: " + tripId));
+        List<ItineraryItem> items = itemRepository.findByTripIdOrderByDayNumberAscSortOrderAscIdAsc(tripId);
+        LocalDate start = LocalDate.now().plusDays(1);
+        DateTimeFormatter fmt = DateTimeFormatter.ofPattern("yyyyMMdd");
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("BEGIN:VCALENDAR\r\n");
+        sb.append("VERSION:2.0\r\n");
+        sb.append("PRODID:-//TripSync AI//Itinerary Export//EN\r\n");
+        sb.append("X-WR-CALNAME:").append(escapeIcs(trip.getTitle())).append("\r\n");
+
+        for (ItineraryItem item : items) {
+            LocalDate day = start.plusDays(Math.max(0, item.getDayNumber() - 1));
+            String dateStr = day.format(fmt);
+            String startTime = switch (item.getTimeSlot()) {
+                case "MORNING" -> "093000";
+                case "EVENING" -> "180000";
+                default -> "133000";
+            };
+            String endTime = switch (item.getTimeSlot()) {
+                case "MORNING" -> "113000";
+                case "EVENING" -> "200000";
+                default -> "153000";
+            };
+            sb.append("BEGIN:VEVENT\r\n");
+            sb.append("UID:tripsync-").append(tripId).append("-").append(item.getId()).append("@tripsync.ai\r\n");
+            sb.append("DTSTART:").append(dateStr).append("T").append(startTime).append("\r\n");
+            sb.append("DTEND:").append(dateStr).append("T").append(endTime).append("\r\n");
+            sb.append("SUMMARY:").append(escapeIcs(item.getTitle())).append("\r\n");
+            String desc = (item.getDescription() != null ? item.getDescription() : "")
+                    + " | Est. ₹" + Math.round(item.getEstimatedCostInr());
+            sb.append("DESCRIPTION:").append(escapeIcs(desc)).append("\r\n");
+            sb.append("LOCATION:").append(escapeIcs(trip.getDestination())).append("\r\n");
+            sb.append("END:VEVENT\r\n");
+        }
+        sb.append("END:VCALENDAR\r\n");
+        return sb.toString();
     }
 
     @Transactional(readOnly = true)
     public List<TripDetailDto> listTrips(User user) {
         return tripRepository.findAllByOrderByCreatedAtDesc().stream()
-                .map(t -> getTripDetail(user, t.getId()))
+                .map(t -> buildTripDetail(t, user))
                 .toList();
     }
 
@@ -211,8 +434,24 @@ public class TripService {
     public TripDetailDto getTripDetail(User user, Long tripId) {
         Trip trip = tripRepository.findById(tripId)
                 .orElseThrow(() -> new IllegalArgumentException("Trip not found: " + tripId));
-        List<ItineraryItem> items = itemRepository.findByTripIdOrderByDayNumberAscIdAsc(tripId);
-        Set<Long> myVotes = voteRepository.findByUserId(user.getId()).stream()
+        return buildTripDetail(trip, user);
+    }
+
+    @Transactional
+    public TripDetailDto getSharedTrip(String shareCode) {
+        Trip trip = tripRepository.findByShareCode(shareCode)
+                .orElseThrow(() -> new IllegalArgumentException("Shared trip not found"));
+        return buildTripDetail(trip, null);
+    }
+
+    private TripDetailDto buildTripDetail(Trip trip, User viewer) {
+        if (trip.getShareCode() == null || trip.getShareCode().isBlank()) {
+            trip.setShareCode(generateShareCode());
+            tripRepository.save(trip);
+        }
+
+        List<ItineraryItem> items = itemRepository.findByTripIdOrderByDayNumberAscSortOrderAscIdAsc(trip.getId());
+        Set<Long> myVotes = viewer == null ? Set.of() : voteRepository.findByUserId(viewer.getId()).stream()
                 .map(ItemVote::getItemId)
                 .collect(Collectors.toSet());
 
@@ -221,35 +460,80 @@ public class TripService {
                         i.getId(), i.getDayNumber(), i.getTimeSlot(), i.getTitle(),
                         i.getDescription(), i.getCategory(), i.getLatitude(), i.getLongitude(),
                         i.getEstimatedCostInr(), i.isIndoor(), i.getVoteCount(), i.isLocked(),
-                        myVotes.contains(i.getId()), i.getVersion()
+                        myVotes.contains(i.getId()), i.getSortOrder(), i.getDurationMinutes(),
+                        i.getNotes(), i.getVersion()
                 ))
                 .toList();
 
         double totalEst = items.stream().mapToDouble(ItineraryItem::getEstimatedCostInr).sum();
-        List<TripExpense> expenses = expenseRepository.findByTripIdOrderByCreatedAtDesc(tripId);
+        List<TripExpense> expenses = expenseRepository.findByTripIdOrderByCreatedAtDesc(trip.getId());
+        double totalSpent = expenses.stream().mapToDouble(TripExpense::getAmountInr).sum();
+
+        Map<String, Double> categoryTotals = new LinkedHashMap<>();
+        for (TripExpense e : expenses) {
+            String cat = (e.getCategory() == null || e.getCategory().isBlank()) ? "GENERAL" : e.getCategory();
+            categoryTotals.merge(cat, e.getAmountInr(), Double::sum);
+        }
+
         List<ExpenseDto> expenseDtos = expenses.stream()
                 .map(e -> new ExpenseDto(
                         e.getId(), e.getPaidBy().getFullName(), e.getPaidBy().getEmail(),
-                        e.getDescription(), e.getAmountInr(), e.getIdempotencyKey(), e.getCreatedAt()
+                        e.getDescription(), e.getAmountInr(),
+                        e.getCategory() != null ? e.getCategory() : "GENERAL",
+                        e.isSettled(), e.getIdempotencyKey(), e.getCreatedAt()
                 ))
                 .toList();
 
+        List<TripExpense> unsettled = expenses.stream().filter(e -> !e.isSettled()).toList();
         List<User> participants = userRepository.findAll();
-        List<SettlementDto> settlements = settlementService.computeSettlements(expenses, participants);
+        List<SettlementDto> settlements = settlementService.computeSettlements(unsettled, participants);
         List<WeatherDayDto> weather = weatherService.getForecast(trip.getLatitude(), trip.getLongitude(), trip.getDays());
+
+        Map<Integer, List<ItineraryItem>> byDay = items.stream()
+                .collect(Collectors.groupingBy(ItineraryItem::getDayNumber, TreeMap::new, Collectors.toList()));
+        List<DayRouteMetricDto> dayRoutes = new ArrayList<>();
+        for (var entry : byDay.entrySet()) {
+            double distKm = routeOptimizerService.totalDistanceKm(entry.getValue());
+            dayRoutes.add(new DayRouteMetricDto(
+                    entry.getKey(),
+                    distKm,
+                    routeOptimizerService.estimateTravelMinutes(distKm),
+                    entry.getValue().size()
+            ));
+        }
+
+        List<ActivityLogDto> recentActivity = activityLogRepository.findTop25ByTripIdOrderByCreatedAtDesc(trip.getId())
+                .stream()
+                .map(a -> new ActivityLogDto(a.getId(), a.getActorName(), a.getActionType(), a.getMessage(), a.getCreatedAt()))
+                .toList();
 
         return new TripDetailDto(
                 trip.getId(), trip.getTitle(), trip.getDestination(),
                 trip.getLatitude(), trip.getLongitude(), trip.getDays(),
-                trip.getBudgetInr(), totalEst, trip.getPace(), trip.getInterests(),
-                trip.getAiProviderUsed(), trip.getCreatedBy().getFullName(), trip.getVersion(),
-                itemDtos, expenseDtos, settlements, weather
+                trip.getBudgetInr(), totalEst, totalSpent, trip.getPace(), trip.getInterests(),
+                trip.getAiProviderUsed(), trip.getCreatedBy().getFullName(), trip.getShareCode(),
+                trip.getVersion(), itemDtos, expenseDtos, settlements, categoryTotals,
+                weather, dayRoutes, recentActivity
         );
     }
 
-    private void broadcastUpdate(Long tripId, String eventType) {
+    private void recordActivity(Trip trip, String actorName, String actionType, String message) {
+        activityLogRepository.save(new TripActivityLog(trip, actorName, actionType, message));
+    }
+
+    private void broadcastEvent(Long tripId, String type, String actorName, String message) {
         try {
-            messagingTemplate.convertAndSend("/topic/trips/" + tripId, eventType);
+            TripEventDto evt = new TripEventDto(type, tripId, actorName, message, Instant.now());
+            messagingTemplate.convertAndSend("/topic/trips/" + tripId, evt);
         } catch (Exception ignored) {}
+    }
+
+    private String generateShareCode() {
+        return UUID.randomUUID().toString().replace("-", "").substring(0, 8).toUpperCase();
+    }
+
+    private String escapeIcs(String s) {
+        if (s == null) return "";
+        return s.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n");
     }
 }

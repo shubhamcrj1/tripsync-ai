@@ -7,5 +7,7 @@ import java.util.List;
 
 public interface ItineraryItemRepository extends JpaRepository<ItineraryItem, Long> {
     List<ItineraryItem> findByTripIdOrderByDayNumberAscIdAsc(Long tripId);
+    List<ItineraryItem> findByTripIdOrderByDayNumberAscSortOrderAscIdAsc(Long tripId);
+    List<ItineraryItem> findByTripIdAndDayNumberOrderBySortOrderAscIdAsc(Long tripId, int dayNumber);
     void deleteByTripIdAndLockedFalse(Long tripId);
 }

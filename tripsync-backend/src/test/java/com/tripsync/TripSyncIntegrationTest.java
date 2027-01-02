@@ -76,7 +76,22 @@ class TripSyncIntegrationTest {
                 .andReturn().getResponse().getContentAsString();
         JsonNode afterDupJson = objectMapper.readTree(afterDup);
         assertThat(afterDupJson.get("expenses").size()).isEqualTo(1);
-        assertThat(afterDupJson.get("settlements").size()).isEqualTo(1);
+        assertThat(afterDupJson.get("settlements").size()).isEqualTo(0);
+
+        String ananyaLogin = mockMvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"ananya@tripsync.ai\",\"password\":\"password123\"}"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        String ananyaToken = objectMapper.readTree(ananyaLogin).get("token").asText();
+        String ananyaExp = mockMvc.perform(post("/api/v1/trips/" + tripId + "/expenses")
+                        .header("Authorization", "Bearer " + ananyaToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"description\":\"Scooter Rental\",\"amountInr\":800,\"idempotencyKey\":\"idem-test-2\"}"))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        JsonNode ananyaExpJson = objectMapper.readTree(ananyaExp);
+        assertThat(ananyaExpJson.get("settlements").size()).isEqualTo(1);
 
         // 5. Replan preview does not mutate state and returns budget delta
         String previewResp = mockMvc.perform(post("/api/v1/trips/" + tripId + "/replan/preview")

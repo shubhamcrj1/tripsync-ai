@@ -689,7 +689,16 @@ public class TripService {
                 .toList();
 
         List<TripExpense> unsettled = expenses.stream().filter(e -> !e.isSettled()).toList();
-        List<User> participants = userRepository.findAll();
+        Map<Long, User> participantMap = new LinkedHashMap<>();
+        if (trip.getCreatedBy() != null) {
+            participantMap.put(trip.getCreatedBy().getId(), trip.getCreatedBy());
+        }
+        for (TripExpense e : expenses) {
+            if (e.getPaidBy() != null) {
+                participantMap.put(e.getPaidBy().getId(), e.getPaidBy());
+            }
+        }
+        List<User> participants = new ArrayList<>(participantMap.values());
         List<SettlementDto> settlements = settlementService.computeSettlements(unsettled, participants);
         List<WeatherDayDto> weather = weatherService.getForecast(trip.getLatitude(), trip.getLongitude(), startDate, trip.getDays());
 

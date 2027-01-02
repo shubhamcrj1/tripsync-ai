@@ -41,9 +41,13 @@ public class DemoDataSeeder implements CommandLineRunner {
                 "Tokyo & Shibuya Food + Culture Sprint",
                 "Tokyo, Japan",
                 3,
+                java.time.LocalDate.now().plusDays(10),
+                java.time.LocalDate.now().plusDays(12),
                 45000,
                 "BALANCED",
-                "Ramen, Shrines, Tech Districts, Coffee"
+                "Ramen, Shrines, Tech Districts, Coffee",
+                java.util.List.of("Shibuya & Shinjuku", "Asakusa & Ueno"),
+                0.40
         ));
 
         tripService.addExpense(rohan, trip.id(), new AddExpenseRequest(

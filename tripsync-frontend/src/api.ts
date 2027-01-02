@@ -1,5 +1,7 @@
 import type {
   AuthUser,
+  DestinationExploreResponse,
+  HotelOption,
   ReplanPreview,
   RouteOptimizeResponse,
   TripDetail,
@@ -30,6 +32,13 @@ export const api = {
   register: (email: string, password: string, fullName: string) =>
     request<AuthUser>('/auth/register', { method: 'POST', body: JSON.stringify({ email, password, fullName }) }),
 
+  exploreDestination: (token: string, query: string) =>
+    request<DestinationExploreResponse>(
+      `/trips/destinations/explore?query=${encodeURIComponent(query)}`,
+      {},
+      token
+    ),
+
   listTrips: (token: string) => request<TripDetail[]>('/trips', {}, token),
 
   getTrip: (token: string, id: number) => request<TripDetail>(`/trips/${id}`, {}, token),
@@ -38,19 +47,56 @@ export const api = {
 
   createTrip: (
     token: string,
-    payload: { title: string; destination: string; days: number; budgetInr: number; pace: string; interests: string }
+    payload: {
+      title: string;
+      destination: string;
+      days?: number;
+      startDate?: string;
+      endDate?: string;
+      budgetInr: number;
+      pace: string;
+      interests: string;
+      selectedHubs?: string[];
+      stayBudgetShare?: number;
+    }
   ) => request<TripDetail>('/trips', { method: 'POST', body: JSON.stringify(payload) }, token),
+
+  getStayOptions: (token: string, tripId: number, dayNumber: number) =>
+    request<HotelOption[]>(`/trips/${tripId}/stays/${dayNumber}/options`, {}, token),
+
+  selectStay: (
+    token: string,
+    tripId: number,
+    stayId: number,
+    payload: {
+      hotelName: string;
+      hubName: string;
+      address?: string;
+      starTier: string;
+      nightlyRateInr: number;
+      rating: number;
+      amenities?: string;
+      latitude?: number;
+      longitude?: number;
+      bookingUrl?: string;
+      pricingNotes?: string;
+      source?: string;
+    }
+  ) => request<TripDetail>(`/trips/${tripId}/stays/${stayId}`, { method: 'PATCH', body: JSON.stringify(payload) }, token),
+
+  toggleStayLock: (token: string, tripId: number, stayId: number) =>
+    request<TripDetail>(`/trips/${tripId}/stays/${stayId}/lock`, { method: 'POST' }, token),
 
   previewReplan: (
     token: string,
     id: number,
-    payload: { newBudgetInr?: number; newPace?: string; rainyDayFallback: boolean }
+    payload: { newBudgetInr?: number; newPace?: string; rainyDayFallback: boolean; selectedHubs?: string[] }
   ) => request<ReplanPreview>(`/trips/${id}/replan/preview`, { method: 'POST', body: JSON.stringify(payload) }, token),
 
   replanTrip: (
     token: string,
     id: number,
-    payload: { newBudgetInr?: number; newPace?: string; rainyDayFallback: boolean }
+    payload: { newBudgetInr?: number; newPace?: string; rainyDayFallback: boolean; selectedHubs?: string[] }
   ) => request<TripDetail>(`/trips/${id}/replan`, { method: 'POST', body: JSON.stringify(payload) }, token),
 
   optimizeDay: (token: string, tripId: number, dayNumber: number) =>

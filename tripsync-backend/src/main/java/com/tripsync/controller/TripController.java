@@ -2,6 +2,7 @@ package com.tripsync.controller;
 
 import com.tripsync.domain.User;
 import com.tripsync.dto.TripDtos.*;
+import com.tripsync.service.DestinationDiscoveryService;
 import com.tripsync.service.TripService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpHeaders;
@@ -18,9 +19,16 @@ import java.util.List;
 public class TripController {
 
     private final TripService tripService;
+    private final DestinationDiscoveryService destinationDiscoveryService;
 
-    public TripController(TripService tripService) {
+    public TripController(TripService tripService, DestinationDiscoveryService destinationDiscoveryService) {
         this.tripService = tripService;
+        this.destinationDiscoveryService = destinationDiscoveryService;
+    }
+
+    @GetMapping("/destinations/explore")
+    public DestinationExploreResponse exploreDestination(@RequestParam String query) {
+        return destinationDiscoveryService.exploreDestination(query);
     }
 
     @GetMapping
@@ -42,6 +50,30 @@ public class TripController {
     @ResponseStatus(HttpStatus.CREATED)
     public TripDetailDto create(@AuthenticationPrincipal User user, @Valid @RequestBody CreateTripRequest req) {
         return tripService.createTrip(user, req);
+    }
+
+    @GetMapping("/{id}/stays/{dayNumber}/options")
+    public List<HotelOptionDto> getStayOptions(@PathVariable Long id, @PathVariable int dayNumber) {
+        return tripService.getStayAlternatives(id, dayNumber);
+    }
+
+    @PatchMapping("/{id}/stays/{stayId}")
+    public TripDetailDto selectStay(
+            @AuthenticationPrincipal User user,
+            @PathVariable Long id,
+            @PathVariable Long stayId,
+            @Valid @RequestBody SelectStayRequest req
+    ) {
+        return tripService.selectStay(user, id, stayId, req);
+    }
+
+    @PostMapping("/{id}/stays/{stayId}/lock")
+    public TripDetailDto toggleStayLock(
+            @AuthenticationPrincipal User user,
+            @PathVariable Long id,
+            @PathVariable Long stayId
+    ) {
+        return tripService.toggleStayLock(user, id, stayId);
     }
 
     @PostMapping("/{id}/replan/preview")

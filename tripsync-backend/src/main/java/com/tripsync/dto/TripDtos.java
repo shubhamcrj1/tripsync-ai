@@ -2,6 +2,7 @@ package com.tripsync.dto;
 
 import jakarta.validation.constraints.*;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 
@@ -27,16 +28,42 @@ public class TripDtos {
     public record CreateTripRequest(
             @NotBlank @Size(max = 200) String title,
             @NotBlank @Size(max = 160) String destination,
-            @Min(1) @Max(14) int days,
+            @Min(1) @Max(14) Integer days,
+            LocalDate startDate,
+            LocalDate endDate,
             @Positive double budgetInr,
             @NotBlank String pace,
-            String interests
+            String interests,
+            List<String> selectedHubs,
+            Double stayBudgetShare
+    ) {}
+
+    public record NearbyPlaceOption(
+            String name,
+            String region,
+            String category,
+            String highlight,
+            Double distanceKm,
+            String driveTimeNote,
+            double latitude,
+            double longitude,
+            boolean recommended
+    ) {}
+
+    public record DestinationExploreResponse(
+            String query,
+            String resolvedName,
+            double latitude,
+            double longitude,
+            List<NearbyPlaceOption> popularNearbyPlaces,
+            String source
     ) {}
 
     public record ReplanRequest(
             @Positive Double newBudgetInr,
             String newPace,
-            boolean rainyDayFallback
+            boolean rainyDayFallback,
+            List<String> selectedHubs
     ) {}
 
     public record ReplanDiffItemDto(
@@ -48,6 +75,57 @@ public class TripDtos {
             boolean indoor
     ) {}
 
+    public record TripStayDto(
+            Long id,
+            int dayNumber,
+            LocalDate stayDate,
+            LocalDate checkOutDate,
+            String hubName,
+            String hotelName,
+            String address,
+            String starTier,
+            double nightlyRateInr,
+            double rating,
+            String amenities,
+            Double latitude,
+            Double longitude,
+            String bookingUrl,
+            String pricingNotes,
+            String source,
+            boolean locked
+    ) {}
+
+    public record HotelOptionDto(
+            String hotelName,
+            String hubName,
+            String address,
+            String starTier,
+            double nightlyRateInr,
+            double rating,
+            String amenities,
+            double latitude,
+            double longitude,
+            String bookingUrl,
+            String pricingNotes,
+            String source,
+            boolean withinBudget
+    ) {}
+
+    public record SelectStayRequest(
+            @NotBlank String hotelName,
+            @NotBlank String hubName,
+            String address,
+            @NotBlank String starTier,
+            @Min(0) double nightlyRateInr,
+            double rating,
+            String amenities,
+            Double latitude,
+            Double longitude,
+            String bookingUrl,
+            String pricingNotes,
+            String source
+    ) {}
+
     public record ReplanPreviewDto(
             String reason,
             double currentCostInr,
@@ -55,7 +133,10 @@ public class TripDtos {
             double budgetDeltaInr,
             int keptLockedCount,
             List<ReplanDiffItemDto> removedItems,
-            List<ReplanDiffItemDto> addedItems
+            List<ReplanDiffItemDto> addedItems,
+            double currentStayCostInr,
+            double proposedStayCostInr,
+            List<TripStayDto> proposedStays
     ) {}
 
     public record AddItemRequest(
@@ -176,8 +257,13 @@ public class TripDtos {
             Double latitude,
             Double longitude,
             int days,
+            LocalDate startDate,
+            LocalDate endDate,
+            List<String> selectedHubs,
             double budgetInr,
             double totalEstimatedCostInr,
+            double totalActivityCostInr,
+            double totalStayCostInr,
             double totalSpentInr,
             String pace,
             String interests,
@@ -186,6 +272,7 @@ public class TripDtos {
             String shareCode,
             Long version,
             List<ItineraryItemDto> items,
+            List<TripStayDto> stays,
             List<ExpenseDto> expenses,
             List<SettlementDto> settlements,
             Map<String, Double> categoryTotals,

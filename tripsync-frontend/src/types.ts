@@ -5,6 +5,27 @@ export interface AuthUser {
   fullName: string;
 }
 
+export interface NearbyPlaceOption {
+  name: string;
+  region: string;
+  category: string;
+  highlight: string;
+  distanceKm: number | null;
+  driveTimeNote: string;
+  latitude: number;
+  longitude: number;
+  recommended: boolean;
+}
+
+export interface DestinationExploreResponse {
+  query: string;
+  resolvedName: string;
+  latitude: number;
+  longitude: number;
+  popularNearbyPlaces: NearbyPlaceOption[];
+  source: string;
+}
+
 export interface ItineraryItem {
   id: number;
   dayNumber: number;
@@ -23,6 +44,42 @@ export interface ItineraryItem {
   durationMinutes: number;
   notes?: string;
   version: number;
+}
+
+export interface TripStay {
+  id: number;
+  dayNumber: number;
+  stayDate: string;
+  checkOutDate: string;
+  hubName: string;
+  hotelName: string;
+  address?: string;
+  starTier: string;
+  nightlyRateInr: number;
+  rating: number;
+  amenities?: string;
+  latitude?: number;
+  longitude?: number;
+  bookingUrl?: string;
+  pricingNotes?: string;
+  source?: string;
+  locked: boolean;
+}
+
+export interface HotelOption {
+  hotelName: string;
+  hubName: string;
+  address?: string;
+  starTier: string;
+  nightlyRateInr: number;
+  rating: number;
+  amenities?: string;
+  latitude: number;
+  longitude: number;
+  bookingUrl: string;
+  pricingNotes: string;
+  source: string;
+  withinBudget: boolean;
 }
 
 export interface Expense {
@@ -91,6 +148,9 @@ export interface ReplanPreview {
   keptLockedCount: number;
   removedItems: ReplanDiffItem[];
   addedItems: ReplanDiffItem[];
+  currentStayCostInr: number;
+  proposedStayCostInr: number;
+  proposedStays: TripStay[];
 }
 
 export interface RouteOptimizeResponse {
@@ -108,8 +168,13 @@ export interface TripDetail {
   latitude?: number;
   longitude?: number;
   days: number;
+  startDate: string;
+  endDate: string;
+  selectedHubs: string[];
   budgetInr: number;
   totalEstimatedCostInr: number;
+  totalActivityCostInr: number;
+  totalStayCostInr: number;
   totalSpentInr: number;
   pace: string;
   interests?: string;
@@ -118,6 +183,7 @@ export interface TripDetail {
   shareCode: string;
   version: number;
   items: ItineraryItem[];
+  stays: TripStay[];
   expenses: Expense[];
   settlements: Settlement[];
   categoryTotals: Record<string, number>;

@@ -1,5 +1,6 @@
 package com.tripsync.ai;
 
+import java.time.LocalDate;
 import java.util.List;
 
 public interface AiTripPlanner {
@@ -22,12 +23,25 @@ public interface AiTripPlanner {
 
     GeoPoint resolveDestinationCoords(String destination);
 
-    List<PlannedActivity> generateItinerary(
+    default List<PlannedActivity> generateItinerary(
             String destination,
             int days,
             double budgetInr,
             String pace,
             String interests,
             boolean rainyDayMode
+    ) {
+        return generateItinerary(destination, days, budgetInr, pace, interests, rainyDayMode, LocalDate.now().plusDays(7), List.of());
+    }
+
+    List<PlannedActivity> generateItinerary(
+            String destination,
+            int days,
+            double budgetInr,
+            String pace,
+            String interests,
+            boolean rainyDayMode,
+            LocalDate startDate,
+            List<String> selectedHubs
     );
 }

@@ -2,6 +2,7 @@ package com.tripsync.domain;
 
 import jakarta.persistence.*;
 import java.time.Instant;
+import java.time.LocalDate;
 
 @Entity
 @Table(name = "trips")
@@ -22,8 +23,18 @@ public class Trip {
     @Column(nullable = false)
     private int days;
 
+    private LocalDate startDate;
+
+    private LocalDate endDate;
+
+    @Column(length = 600)
+    private String selectedHubs;
+
     @Column(nullable = false)
     private double budgetInr;
+
+    @Column(nullable = false)
+    private double stayBudgetShare = 0.40;
 
     @Column(nullable = false, length = 30)
     private String pace = "BALANCED"; // RELAXED | BALANCED | PACKED
@@ -59,8 +70,16 @@ public class Trip {
     public void setLongitude(Double longitude) { this.longitude = longitude; }
     public int getDays() { return days; }
     public void setDays(int days) { this.days = days; }
+    public LocalDate getStartDate() { return startDate; }
+    public void setStartDate(LocalDate startDate) { this.startDate = startDate; }
+    public LocalDate getEndDate() { return endDate; }
+    public void setEndDate(LocalDate endDate) { this.endDate = endDate; }
+    public String getSelectedHubs() { return selectedHubs; }
+    public void setSelectedHubs(String selectedHubs) { this.selectedHubs = selectedHubs; }
     public double getBudgetInr() { return budgetInr; }
     public void setBudgetInr(double budgetInr) { this.budgetInr = budgetInr; }
+    public double getStayBudgetShare() { return stayBudgetShare; }
+    public void setStayBudgetShare(double stayBudgetShare) { this.stayBudgetShare = stayBudgetShare; }
     public String getPace() { return pace; }
     public void setPace(String pace) { this.pace = pace; }
     public String getInterests() { return interests; }

@@ -120,4 +120,85 @@ class TripSyncIntegrationTest {
                 .andReturn().getResponse().getContentAsString();
         assertThat(ics).contains("BEGIN:VCALENDAR").contains("BEGIN:VEVENT");
     }
+
+    @Test
+    void destinationExploreTravelDatesAndBudgetBasedHotelStays() throws Exception {
+        String loginResp = mockMvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"rohan@tripsync.ai\",\"password\":\"password123\"}"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        String token = objectMapper.readTree(loginResp).get("token").asText();
+
+        // 1. Explore Sikkim before creating trip -> must suggest Gangtok, Lachung, Lachen, etc.
+        String exploreResp = mockMvc.perform(
+                        org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                                .get("/api/v1/trips/destinations/explore")
+                                .param("query", "Sikkim")
+                                .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        JsonNode exploreJson = objectMapper.readTree(exploreResp);
+        assertThat(exploreJson.get("popularNearbyPlaces").toString()).contains("Lachen").contains("Lachung").contains("Gangtok");
+
+        // 2. Create 4-day Sikkim circuit trip with explicit travel dates & opted-in hubs
+        String tripResp = mockMvc.perform(post("/api/v1/trips")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "title": "Sikkim Circuit",
+                                  "destination": "Sikkim, India",
+                                  "startDate": "2027-05-14",
+                                  "endDate": "2027-05-17",
+                                  "budgetInr": 36000,
+                                  "stayBudgetShare": 0.40,
+                                  "pace": "BALANCED",
+                                  "interests": "Lakes, Monasteries, Local Food",
+                                  "selectedHubs": ["Gangtok", "Lachen", "Lachung"]
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+
+        JsonNode trip = objectMapper.readTree(tripResp);
+        long tripId = trip.get("id").asLong();
+        assertThat(trip.get("days").asInt()).isEqualTo(4);
+        assertThat(trip.get("startDate").asText()).isEqualTo("2027-05-14");
+        assertThat(trip.get("endDate").asText()).isEqualTo("2027-05-17");
+        assertThat(trip.get("stays").size()).isEqualTo(3);
+        assertThat(trip.get("totalStayCostInr").asDouble()).isGreaterThan(0);
+
+        // Night 1 (2027-05-14 is Friday in May) must reflect May peak + weekend pricing note
+        JsonNode night1 = trip.get("stays").get(0);
+        assertThat(night1.get("stayDate").asText()).isEqualTo("2027-05-14");
+        assertThat(night1.get("pricingNotes").asText()).contains("May Peak Mountain Season");
+        assertThat(night1.get("pricingNotes").asText()).contains("Weekend Surge");
+        long night1StayId = night1.get("id").asLong();
+
+        // 3. Fetch alternative hotel options for Night 1 and switch hotel
+        String optionsResp = mockMvc.perform(
+                        org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                                .get("/api/v1/trips/" + tripId + "/stays/1/options")
+                                .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        JsonNode options = objectMapper.readTree(optionsResp);
+        assertThat(options.size()).isGreaterThan(1);
+
+        // 4. Lock Night 1 hotel
+        mockMvc.perform(post("/api/v1/trips/" + tripId + "/stays/" + night1StayId + "/lock")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+
+        // 5. Lower budget replan preview should preserve locked Night 1 hotel & recalculate unlocked nights
+        String previewResp = mockMvc.perform(post("/api/v1/trips/" + tripId + "/replan/preview")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"newBudgetInr\":15000,\"rainyDayFallback\":false}"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        JsonNode preview = objectMapper.readTree(previewResp);
+        assertThat(preview.get("proposedStays").size()).isEqualTo(3);
+    }
 }

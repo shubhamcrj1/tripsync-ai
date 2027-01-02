@@ -53,17 +53,25 @@ public class GeminiTripPlanner implements AiTripPlanner {
 
     @Override
     public List<PlannedActivity> generateItinerary(
-            String destination, int days, double budgetInr, String pace, String interests, boolean rainyDayMode) {
+            String destination, int days, double budgetInr, String pace, String interests, boolean rainyDayMode,
+            java.time.LocalDate startDate, List<String> selectedHubs) {
         if (!isAvailable()) {
-            return fallback.generateItinerary(destination, days, budgetInr, pace, interests, rainyDayMode);
+            return fallback.generateItinerary(destination, days, budgetInr, pace, interests, rainyDayMode, startDate, selectedHubs);
         }
+        String hubsNote = (selectedHubs != null && !selectedHubs.isEmpty())
+                ? "Distribute days logically across these opted-in places/hubs: " + String.join(", ", selectedHubs) + "."
+                : "";
+        String dateNote = startDate != null
+                ? "Travel dates start on " + startDate + " for " + days + " days."
+                : days + " days.";
         String prompt = """
-                Return ONLY a valid JSON array of travel activities for %s (%d days, total budget INR %.0f, pace %s, interests: %s, rainyDayMode=%s).
-                Use real, famous landmarks, neighborhoods, and restaurants in %s with accurate latitude and longitude.
-                Each object must have: dayNumber (int), timeSlot (MORNING|AFTERNOON|EVENING), title (specific real place name), description,
+                Return ONLY a valid JSON array of travel activities for %s (%s, remaining food & activity budget excluding hotels: INR %.0f, pace %s, interests: %s, rainyDayMode=%s). %s
+                Use real, famous landmarks, viewpoints, neighborhoods, and budget-appropriate restaurants in each hub of %s with accurate latitude and longitude.
+                Include at least one FOOD restaurant/cafe stop per day whose estimatedCostInr matches the remaining budget tier.
+                Each object must have: dayNumber (int 1..%d), timeSlot (MORNING|AFTERNOON|EVENING), title (specific real place or restaurant name), description,
                 category (CULTURE|FOOD|NATURE|ADVENTURE|INDOOR), latitude (double), longitude (double),
                 estimatedCostInr (double), indoor (boolean).
-                """.formatted(destination, days, budgetInr, pace, interests, rainyDayMode, destination);
+                """.formatted(destination, dateNote, budgetInr, pace, interests, rainyDayMode, hubsNote, destination, days);
         try {
             Map<String, Object> body = Map.of(
                     "contents", List.of(Map.of("parts", List.of(Map.of("text", prompt)))),
@@ -86,7 +94,7 @@ public class GeminiTripPlanner implements AiTripPlanner {
         } catch (Exception e) {
             org.slf4j.LoggerFactory.getLogger(GeminiTripPlanner.class)
                     .warn("Gemini itinerary generation failed ({}), falling back to local planner", e.getMessage());
-            return fallback.generateItinerary(destination, days, budgetInr, pace, interests, rainyDayMode);
+            return fallback.generateItinerary(destination, days, budgetInr, pace, interests, rainyDayMode, startDate, selectedHubs);
         }
     }
 }

@@ -12,6 +12,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -22,6 +23,7 @@ public class TripService {
 
     private final TripRepository tripRepository;
     private final ItineraryItemRepository itemRepository;
+    private final TripStayRepository stayRepository;
     private final ItemVoteRepository voteRepository;
     private final TripExpenseRepository expenseRepository;
     private final TripActivityLogRepository activityLogRepository;
@@ -30,11 +32,14 @@ public class TripService {
     private final WeatherService weatherService;
     private final ExpenseSettlementService settlementService;
     private final RouteOptimizerService routeOptimizerService;
+    private final HotelRecommendationService hotelRecommendationService;
+    private final DestinationDiscoveryService destinationDiscoveryService;
     private final SimpMessagingTemplate messagingTemplate;
 
     public TripService(
             TripRepository tripRepository,
             ItineraryItemRepository itemRepository,
+            TripStayRepository stayRepository,
             ItemVoteRepository voteRepository,
             TripExpenseRepository expenseRepository,
             TripActivityLogRepository activityLogRepository,
@@ -43,10 +48,13 @@ public class TripService {
             WeatherService weatherService,
             ExpenseSettlementService settlementService,
             RouteOptimizerService routeOptimizerService,
+            HotelRecommendationService hotelRecommendationService,
+            DestinationDiscoveryService destinationDiscoveryService,
             SimpMessagingTemplate messagingTemplate
     ) {
         this.tripRepository = tripRepository;
         this.itemRepository = itemRepository;
+        this.stayRepository = stayRepository;
         this.voteRepository = voteRepository;
         this.expenseRepository = expenseRepository;
         this.activityLogRepository = activityLogRepository;
@@ -55,21 +63,46 @@ public class TripService {
         this.weatherService = weatherService;
         this.settlementService = settlementService;
         this.routeOptimizerService = routeOptimizerService;
+        this.hotelRecommendationService = hotelRecommendationService;
+        this.destinationDiscoveryService = destinationDiscoveryService;
         this.messagingTemplate = messagingTemplate;
     }
 
     @Transactional
     public TripDetailDto createTrip(User user, CreateTripRequest req) {
+        LocalDate startDate = req.startDate() != null ? req.startDate() : LocalDate.now().plusDays(7);
+        int days;
+        LocalDate endDate;
+        if (req.startDate() != null && req.endDate() != null) {
+            if (req.endDate().isBefore(req.startDate())) {
+                throw new IllegalArgumentException("End date must be on or after start date");
+            }
+            days = (int) Math.max(1, Math.min(14, ChronoUnit.DAYS.between(req.startDate(), req.endDate()) + 1));
+            endDate = startDate.plusDays(days - 1);
+        } else {
+            days = req.days() != null ? Math.max(1, Math.min(14, req.days())) : 3;
+            endDate = startDate.plusDays(days - 1);
+        }
+
+        List<String> hubs = normalizeHubs(req.selectedHubs(), req.destination());
+        double stayShare = req.stayBudgetShare() != null
+                ? Math.max(0.15, Math.min(0.65, req.stayBudgetShare()))
+                : 0.40;
+
         AiTripPlanner planner = plannerRouter.resolve();
-        AiTripPlanner.GeoPoint center = planner.resolveDestinationCoords(req.destination());
+        AiTripPlanner.GeoPoint center = resolveCenter(planner, req.destination());
 
         Trip trip = new Trip();
         trip.setTitle(req.title());
         trip.setDestination(req.destination());
         trip.setLatitude(center.latitude());
         trip.setLongitude(center.longitude());
-        trip.setDays(req.days());
+        trip.setDays(days);
+        trip.setStartDate(startDate);
+        trip.setEndDate(endDate);
+        trip.setSelectedHubs(String.join(",", hubs));
         trip.setBudgetInr(req.budgetInr());
+        trip.setStayBudgetShare(stayShare);
         trip.setPace(req.pace().toUpperCase());
         trip.setInterests(req.interests());
         trip.setAiProviderUsed(planner.getProviderName());
@@ -77,8 +110,17 @@ public class TripService {
         trip.setShareCode(generateShareCode());
         trip = tripRepository.save(trip);
 
+        // Recommend per-night hotel stays matched to travel dates, hubs & stay budget share
+        List<TripStay> stays = hotelRecommendationService.recommendStaysForTrip(
+                trip, hubs, center.latitude(), center.longitude(), req.budgetInr() * stayShare);
+        for (TripStay stay : stays) {
+            stayRepository.save(stay);
+        }
+        double totalStayCost = stays.stream().mapToDouble(TripStay::getNightlyRateInr).sum();
+        double remainingActivityBudget = Math.max(1000.0, req.budgetInr() - totalStayCost);
+
         var planned = planner.generateItinerary(
-                req.destination(), req.days(), req.budgetInr(), req.pace(), req.interests(), false);
+                req.destination(), days, remainingActivityBudget, req.pace(), req.interests(), false, startDate, hubs);
         if (!planned.isEmpty() && planned.get(0).latitude() != 0 && planned.get(0).longitude() != 0) {
             double avgLat = planned.stream().mapToDouble(AiTripPlanner.PlannedActivity::latitude).average().orElse(center.latitude());
             double avgLon = planned.stream().mapToDouble(AiTripPlanner.PlannedActivity::longitude).average().orElse(center.longitude());
@@ -104,7 +146,8 @@ public class TripService {
             itemRepository.save(item);
         }
         recordActivity(trip, user.getFullName(), "TRIP_CREATED",
-                "Created \"" + trip.getTitle() + "\" with " + planned.size() + " AI-planned stops.");
+                "Created \"" + trip.getTitle() + "\" (" + startDate + " to " + endDate + ") with "
+                        + planned.size() + " stops & " + stays.size() + " hotel night(s).");
         return getTripDetail(user, trip.getId());
     }
 
@@ -115,25 +158,57 @@ public class TripService {
         double targetBudget = req.newBudgetInr() != null ? req.newBudgetInr() : trip.getBudgetInr();
         String targetPace = (req.newPace() != null && !req.newPace().isBlank())
                 ? req.newPace().toUpperCase() : trip.getPace();
+        List<String> hubs = (req.selectedHubs() != null && !req.selectedHubs().isEmpty())
+                ? req.selectedHubs()
+                : parseHubs(trip);
 
         List<ItineraryItem> currentItems = itemRepository.findByTripIdOrderByDayNumberAscSortOrderAscIdAsc(tripId);
         List<ItineraryItem> locked = currentItems.stream().filter(ItineraryItem::isLocked).toList();
         List<ItineraryItem> unlocked = currentItems.stream().filter(i -> !i.isLocked()).toList();
 
-        double lockedCost = locked.stream().mapToDouble(ItineraryItem::getEstimatedCostInr).sum();
-        double currentCost = currentItems.stream().mapToDouble(ItineraryItem::getEstimatedCostInr).sum();
+        List<TripStay> currentStays = stayRepository.findByTripIdOrderByDayNumberAscIdAsc(tripId);
+        double currentStayCost = currentStays.stream().mapToDouble(TripStay::getNightlyRateInr).sum();
+        double lockedStayCost = currentStays.stream().filter(TripStay::isLocked).mapToDouble(TripStay::getNightlyRateInr).sum();
+        Set<Integer> lockedStayDays = currentStays.stream().filter(TripStay::isLocked).map(TripStay::getDayNumber).collect(Collectors.toSet());
 
+        List<TripStay> candidateStays = hotelRecommendationService.recommendStaysForTrip(
+                trip, hubs,
+                trip.getLatitude() != null ? trip.getLatitude() : 28.6139,
+                trip.getLongitude() != null ? trip.getLongitude() : 77.2090,
+                targetBudget * trip.getStayBudgetShare()
+        );
+        List<TripStayDto> proposedStayDtos = new ArrayList<>();
+        double proposedStayCost = lockedStayCost;
+        for (TripStay s : currentStays) {
+            if (s.isLocked()) {
+                proposedStayDtos.add(toStayDto(s));
+            }
+        }
+        for (TripStay cand : candidateStays) {
+            if (!lockedStayDays.contains(cand.getDayNumber())) {
+                proposedStayCost += cand.getNightlyRateInr();
+                proposedStayDtos.add(toStayDto(cand));
+            }
+        }
+        proposedStayDtos.sort(Comparator.comparingInt(TripStayDto::dayNumber));
+
+        double lockedItemCost = locked.stream().mapToDouble(ItineraryItem::getEstimatedCostInr).sum();
+        double currentActivityCost = currentItems.stream().mapToDouble(ItineraryItem::getEstimatedCostInr).sum();
+        double currentTotalCost = currentActivityCost + currentStayCost;
+
+        double remainingActivityBudget = Math.max(800.0, targetBudget - proposedStayCost);
         AiTripPlanner planner = plannerRouter.resolve();
         var proposed = planner.generateItinerary(
-                trip.getDestination(), trip.getDays(), targetBudget, targetPace, trip.getInterests(), req.rainyDayFallback());
+                trip.getDestination(), trip.getDays(), remainingActivityBudget, targetPace,
+                trip.getInterests(), req.rainyDayFallback(), trip.getStartDate(), hubs);
 
-        double proposedUnlockedCost = proposed.stream().mapToDouble(AiTripPlanner.PlannedActivity::estimatedCostInr).sum();
-        double proposedCost = Math.round((lockedCost + proposedUnlockedCost) * 100.0) / 100.0;
-        double delta = Math.round((proposedCost - currentCost) * 100.0) / 100.0;
+        double proposedUnlockedItemCost = proposed.stream().mapToDouble(AiTripPlanner.PlannedActivity::estimatedCostInr).sum();
+        double proposedTotalCost = Math.round((lockedItemCost + proposedUnlockedItemCost + proposedStayCost) * 100.0) / 100.0;
+        double delta = Math.round((proposedTotalCost - currentTotalCost) * 100.0) / 100.0;
 
         String reason = req.rainyDayFallback()
                 ? "Swaps outdoor activities for weather-safe indoor alternatives while keeping " + locked.size() + " locked stop(s)."
-                : "Optimizes unlocked stops toward ₹" + Math.round(targetBudget) + " budget and " + targetPace + " pace.";
+                : "Rebalances hotel stays + unlocked stops toward ₹" + Math.round(targetBudget) + " budget and " + targetPace + " pace.";
 
         List<ReplanDiffItemDto> removed = unlocked.stream()
                 .map(i -> new ReplanDiffItemDto(i.getDayNumber(), i.getTimeSlot(), i.getTitle(),
@@ -144,7 +219,10 @@ public class TripService {
                         a.category(), a.estimatedCostInr(), a.indoor()))
                 .toList();
 
-        return new ReplanPreviewDto(reason, currentCost, proposedCost, delta, locked.size(), removed, added);
+        return new ReplanPreviewDto(
+                reason, currentTotalCost, proposedTotalCost, delta, locked.size(),
+                removed, added, currentStayCost, proposedStayCost, proposedStayDtos
+        );
     }
 
     @Transactional
@@ -154,15 +232,41 @@ public class TripService {
 
         if (req.newBudgetInr() != null) trip.setBudgetInr(req.newBudgetInr());
         if (req.newPace() != null && !req.newPace().isBlank()) trip.setPace(req.newPace().toUpperCase());
+        if (req.selectedHubs() != null && !req.selectedHubs().isEmpty()) {
+            trip.setSelectedHubs(String.join(",", req.selectedHubs()));
+        }
 
+        List<String> hubs = parseHubs(trip);
         AiTripPlanner planner = plannerRouter.resolve();
         trip.setAiProviderUsed(planner.getProviderName());
         tripRepository.save(trip);
 
+        // Update unlocked hotel stays for the updated budget/hubs
+        stayRepository.deleteByTripIdAndLockedFalse(tripId);
+        List<TripStay> remainingLockedStays = stayRepository.findByTripIdOrderByDayNumberAscIdAsc(tripId);
+        Set<Integer> lockedStayDays = remainingLockedStays.stream()
+                .map(TripStay::getDayNumber)
+                .collect(Collectors.toSet());
+        List<TripStay> candidateStays = hotelRecommendationService.recommendStaysForTrip(
+                trip, hubs,
+                trip.getLatitude() != null ? trip.getLatitude() : 28.6139,
+                trip.getLongitude() != null ? trip.getLongitude() : 77.2090,
+                trip.getBudgetInr() * trip.getStayBudgetShare()
+        );
+        for (TripStay cand : candidateStays) {
+            if (!lockedStayDays.contains(cand.getDayNumber())) {
+                stayRepository.save(cand);
+            }
+        }
+
+        double totalStayCost = stayRepository.findByTripIdOrderByDayNumberAscIdAsc(tripId).stream()
+                .mapToDouble(TripStay::getNightlyRateInr).sum();
+        double remainingActivityBudget = Math.max(800.0, trip.getBudgetInr() - totalStayCost);
+
         itemRepository.deleteByTripIdAndLockedFalse(tripId);
         var planned = planner.generateItinerary(
-                trip.getDestination(), trip.getDays(), trip.getBudgetInr(),
-                trip.getPace(), trip.getInterests(), req.rainyDayFallback());
+                trip.getDestination(), trip.getDays(), remainingActivityBudget,
+                trip.getPace(), trip.getInterests(), req.rainyDayFallback(), trip.getStartDate(), hubs);
 
         Map<Integer, Integer> dayCounter = new HashMap<>();
         for (var act : planned) {
@@ -184,9 +288,82 @@ public class TripService {
 
         String msg = req.rainyDayFallback()
                 ? "Applied rainy-day indoor re-plan (locked stops preserved)."
-                : "Re-planned itinerary toward ₹" + Math.round(trip.getBudgetInr()) + " budget.";
+                : "Re-planned hotels & itinerary toward ₹" + Math.round(trip.getBudgetInr()) + " budget.";
         recordActivity(trip, user.getFullName(), "TRIP_REPLANNED", msg);
         broadcastEvent(tripId, "TRIP_REPLANNED", user.getFullName(), msg);
+        return getTripDetail(user, tripId);
+    }
+
+    @Transactional(readOnly = true)
+    public List<HotelOptionDto> getStayAlternatives(Long tripId, int dayNumber) {
+        Trip trip = tripRepository.findById(tripId)
+                .orElseThrow(() -> new IllegalArgumentException("Trip not found: " + tripId));
+        List<TripStay> stays = stayRepository.findByTripIdOrderByDayNumberAscIdAsc(tripId);
+        TripStay current = stays.stream().filter(s -> s.getDayNumber() == dayNumber).findFirst().orElse(null);
+
+        List<String> hubs = parseHubs(trip);
+        int nights = trip.getDays() > 1 ? trip.getDays() - 1 : 1;
+        LocalDate checkIn = current != null
+                ? current.getStayDate()
+                : (trip.getStartDate() != null ? trip.getStartDate() : LocalDate.now().plusDays(7)).plusDays(dayNumber - 1);
+        LocalDate checkOut = checkIn.plusDays(1);
+        String hub = current != null ? current.getHubName() : hotelRecommendationService.assignHubForDay(dayNumber, nights, hubs);
+        double targetNightly = Math.max(800.0, (trip.getBudgetInr() * trip.getStayBudgetShare()) / nights);
+
+        double lat = current != null && current.getLatitude() != null
+                ? current.getLatitude()
+                : (trip.getLatitude() != null ? trip.getLatitude() : 28.6139);
+        double lon = current != null && current.getLongitude() != null
+                ? current.getLongitude()
+                : (trip.getLongitude() != null ? trip.getLongitude() : 77.2090);
+
+        return hotelRecommendationService.findHotelOptionsForDateAndBudget(
+                trip.getDestination(), hub, lat, lon, checkIn, checkOut, targetNightly);
+    }
+
+    @Transactional
+    public TripDetailDto selectStay(User user, Long tripId, Long stayId, SelectStayRequest req) {
+        TripStay stay = stayRepository.findById(stayId)
+                .orElseThrow(() -> new IllegalArgumentException("Stay not found: " + stayId));
+        if (!stay.getTrip().getId().equals(tripId)) {
+            throw new IllegalArgumentException("Stay does not belong to trip " + tripId);
+        }
+
+        stay.setHotelName(req.hotelName());
+        stay.setHubName(req.hubName());
+        if (req.address() != null) stay.setAddress(req.address());
+        stay.setStarTier(req.starTier().toUpperCase());
+        stay.setNightlyRateInr(req.nightlyRateInr());
+        if (req.rating() > 0) stay.setRating(req.rating());
+        if (req.amenities() != null) stay.setAmenities(req.amenities());
+        if (req.latitude() != null) stay.setLatitude(req.latitude());
+        if (req.longitude() != null) stay.setLongitude(req.longitude());
+        if (req.bookingUrl() != null) stay.setBookingUrl(req.bookingUrl());
+        if (req.pricingNotes() != null) stay.setPricingNotes(req.pricingNotes());
+        if (req.source() != null) stay.setSource(req.source());
+        stayRepository.save(stay);
+
+        String msg = "Updated Night " + stay.getDayNumber() + " stay to \"" + stay.getHotelName() + "\" (₹"
+                + Math.round(stay.getNightlyRateInr()) + "/night).";
+        recordActivity(stay.getTrip(), user.getFullName(), "STAY_UPDATED", msg);
+        broadcastEvent(tripId, "STAY_UPDATED", user.getFullName(), msg);
+        return getTripDetail(user, tripId);
+    }
+
+    @Transactional
+    public TripDetailDto toggleStayLock(User user, Long tripId, Long stayId) {
+        TripStay stay = stayRepository.findById(stayId)
+                .orElseThrow(() -> new IllegalArgumentException("Stay not found: " + stayId));
+        if (!stay.getTrip().getId().equals(tripId)) {
+            throw new IllegalArgumentException("Stay does not belong to trip " + tripId);
+        }
+        stay.setLocked(!stay.isLocked());
+        stayRepository.save(stay);
+
+        String msg = (stay.isLocked() ? "Locked" : "Unlocked") + " Night " + stay.getDayNumber()
+                + " hotel \"" + stay.getHotelName() + "\".";
+        recordActivity(stay.getTrip(), user.getFullName(), "STAY_LOCK_UPDATED", msg);
+        broadcastEvent(tripId, "STAY_LOCK_UPDATED", user.getFullName(), msg);
         return getTripDetail(user, tripId);
     }
 
@@ -272,7 +449,6 @@ public class TripService {
         for (int i = 0; i < ordered.size(); i++) {
             ItineraryItem item = ordered.get(i);
             item.setSortOrder(i);
-            // Map stops sequentially onto Morning / Afternoon / Evening
             int slotIdx = Math.min(SLOT_ORDER.size() - 1,
                     (int) Math.floor((double) i * SLOT_ORDER.size() / Math.max(1, ordered.size())));
             item.setTimeSlot(SLOT_ORDER.get(slotIdx));
@@ -381,12 +557,13 @@ public class TripService {
         return getTripDetail(user, tripId);
     }
 
-    @Transactional
+    @Transactional(readOnly = true)
     public String exportTripIcs(Long tripId) {
         Trip trip = tripRepository.findById(tripId)
                 .orElseThrow(() -> new IllegalArgumentException("Trip not found: " + tripId));
         List<ItineraryItem> items = itemRepository.findByTripIdOrderByDayNumberAscSortOrderAscIdAsc(tripId);
-        LocalDate start = LocalDate.now().plusDays(1);
+        List<TripStay> stays = stayRepository.findByTripIdOrderByDayNumberAscIdAsc(tripId);
+        LocalDate start = trip.getStartDate() != null ? trip.getStartDate() : LocalDate.now().plusDays(1);
         DateTimeFormatter fmt = DateTimeFormatter.ofPattern("yyyyMMdd");
 
         StringBuilder sb = new StringBuilder();
@@ -419,6 +596,19 @@ public class TripService {
             sb.append("LOCATION:").append(escapeIcs(trip.getDestination())).append("\r\n");
             sb.append("END:VEVENT\r\n");
         }
+
+        for (TripStay stay : stays) {
+            String dateStr = stay.getStayDate().format(fmt);
+            sb.append("BEGIN:VEVENT\r\n");
+            sb.append("UID:tripsync-stay-").append(tripId).append("-").append(stay.getId()).append("@tripsync.ai\r\n");
+            sb.append("DTSTART:").append(dateStr).append("T203000\r\n");
+            sb.append("DTEND:").append(dateStr).append("T213000\r\n");
+            sb.append("SUMMARY:Hotel Check-in: ").append(escapeIcs(stay.getHotelName())).append("\r\n");
+            sb.append("DESCRIPTION:").append(escapeIcs(stay.getHubName() + " · ₹" + Math.round(stay.getNightlyRateInr()) + "/night | " + stay.getPricingNotes())).append("\r\n");
+            sb.append("LOCATION:").append(escapeIcs(stay.getAddress() != null ? stay.getAddress() : stay.getHubName())).append("\r\n");
+            sb.append("END:VEVENT\r\n");
+        }
+
         sb.append("END:VCALENDAR\r\n");
         return sb.toString();
     }
@@ -454,7 +644,12 @@ public class TripService {
             tripRepository.save(trip);
         }
 
+        LocalDate startDate = trip.getStartDate() != null ? trip.getStartDate() : LocalDate.now().plusDays(7);
+        LocalDate endDate = trip.getEndDate() != null ? trip.getEndDate() : startDate.plusDays(Math.max(0, trip.getDays() - 1));
+        List<String> hubs = parseHubs(trip);
+
         List<ItineraryItem> items = itemRepository.findByTripIdOrderByDayNumberAscSortOrderAscIdAsc(trip.getId());
+        List<TripStay> stays = stayRepository.findByTripIdOrderByDayNumberAscIdAsc(trip.getId());
         Set<Long> myVotes = viewer == null ? Set.of() : voteRepository.findByUserId(viewer.getId()).stream()
                 .map(ItemVote::getItemId)
                 .collect(Collectors.toSet());
@@ -469,7 +664,12 @@ public class TripService {
                 ))
                 .toList();
 
-        double totalEst = items.stream().mapToDouble(ItineraryItem::getEstimatedCostInr).sum();
+        List<TripStayDto> stayDtos = stays.stream().map(this::toStayDto).toList();
+
+        double totalActivityCost = items.stream().mapToDouble(ItineraryItem::getEstimatedCostInr).sum();
+        double totalStayCost = stays.stream().mapToDouble(TripStay::getNightlyRateInr).sum();
+        double totalEst = totalActivityCost + totalStayCost;
+
         List<TripExpense> expenses = expenseRepository.findByTripIdOrderByCreatedAtDesc(trip.getId());
         double totalSpent = expenses.stream().mapToDouble(TripExpense::getAmountInr).sum();
 
@@ -491,7 +691,7 @@ public class TripService {
         List<TripExpense> unsettled = expenses.stream().filter(e -> !e.isSettled()).toList();
         List<User> participants = userRepository.findAll();
         List<SettlementDto> settlements = settlementService.computeSettlements(unsettled, participants);
-        List<WeatherDayDto> weather = weatherService.getForecast(trip.getLatitude(), trip.getLongitude(), trip.getDays());
+        List<WeatherDayDto> weather = weatherService.getForecast(trip.getLatitude(), trip.getLongitude(), startDate, trip.getDays());
 
         Map<Integer, List<ItineraryItem>> byDay = items.stream()
                 .collect(Collectors.groupingBy(ItineraryItem::getDayNumber, TreeMap::new, Collectors.toList()));
@@ -514,10 +714,54 @@ public class TripService {
         return new TripDetailDto(
                 trip.getId(), trip.getTitle(), trip.getDestination(),
                 trip.getLatitude(), trip.getLongitude(), trip.getDays(),
-                trip.getBudgetInr(), totalEst, totalSpent, trip.getPace(), trip.getInterests(),
+                startDate, endDate, hubs,
+                trip.getBudgetInr(), totalEst, totalActivityCost, totalStayCost, totalSpent,
+                trip.getPace(), trip.getInterests(),
                 trip.getAiProviderUsed(), trip.getCreatedBy().getFullName(), trip.getShareCode(),
-                trip.getVersion(), itemDtos, expenseDtos, settlements, categoryTotals,
+                trip.getVersion(), itemDtos, stayDtos, expenseDtos, settlements, categoryTotals,
                 weather, dayRoutes, recentActivity
+        );
+    }
+
+    private AiTripPlanner.GeoPoint resolveCenter(AiTripPlanner planner, String destination) {
+        try {
+            var explore = destinationDiscoveryService.exploreDestination(destination);
+            return new AiTripPlanner.GeoPoint(explore.latitude(), explore.longitude());
+        } catch (Exception e) {
+            return planner.resolveDestinationCoords(destination);
+        }
+    }
+
+    private List<String> normalizeHubs(List<String> requested, String destination) {
+        if (requested != null && !requested.isEmpty()) {
+            List<String> cleaned = requested.stream()
+                    .filter(Objects::nonNull)
+                    .map(String::trim)
+                    .filter(s -> !s.isBlank())
+                    .distinct()
+                    .toList();
+            if (!cleaned.isEmpty()) return cleaned;
+        }
+        return List.of(hotelRecommendationService.extractBaseDestination(destination));
+    }
+
+    private List<String> parseHubs(Trip trip) {
+        if (trip.getSelectedHubs() != null && !trip.getSelectedHubs().isBlank()) {
+            return Arrays.stream(trip.getSelectedHubs().split(","))
+                    .map(String::trim)
+                    .filter(s -> !s.isBlank())
+                    .toList();
+        }
+        return List.of(hotelRecommendationService.extractBaseDestination(trip.getDestination()));
+    }
+
+    private TripStayDto toStayDto(TripStay s) {
+        return new TripStayDto(
+                s.getId(), s.getDayNumber(), s.getStayDate(), s.getCheckOutDate(),
+                s.getHubName(), s.getHotelName(), s.getAddress(), s.getStarTier(),
+                s.getNightlyRateInr(), s.getRating(), s.getAmenities(),
+                s.getLatitude(), s.getLongitude(), s.getBookingUrl(),
+                s.getPricingNotes(), s.getSource(), s.isLocked()
         );
     }
 

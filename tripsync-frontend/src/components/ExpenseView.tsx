@@ -93,9 +93,13 @@ export function ExpenseView({ trip, onAddExpense, onToggleSettled, onDeleteExpen
               style={{ width: `${budgetPct}%` }}
             />
           </div>
-          <div className="flex justify-between text-[11px] font-medium text-slate-500">
-            <span>{budgetPct}% of budget used</span>
-            <span>Planned itinerary est. ₹{Math.round(trip.totalEstimatedCostInr).toLocaleString()}</span>
+          <div className="flex flex-wrap justify-between gap-2 text-[11px] font-medium text-slate-500">
+            <span>{budgetPct}% of budget spent</span>
+            <span>
+              Planned est. ₹{Math.round(trip.totalEstimatedCostInr).toLocaleString()} (Stays ₹
+              {Math.round(trip.totalStayCostInr || 0).toLocaleString()} + Activities ₹
+              {Math.round(trip.totalActivityCostInr || 0).toLocaleString()})
+            </span>
           </div>
         </div>
 

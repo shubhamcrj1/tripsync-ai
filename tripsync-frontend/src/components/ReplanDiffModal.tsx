@@ -62,6 +62,34 @@ export function ReplanDiffModal({ preview, title, committing, onConfirm, onCance
             </div>
           </div>
 
+          {preview.proposedStays && preview.proposedStays.length > 0 && (
+            <div className="rounded-2xl bg-indigo-50/60 border border-indigo-200/70 p-3.5 space-y-2">
+              <div className="flex items-center justify-between text-xs font-semibold text-indigo-900">
+                <span>Hotel Stays Breakdown ({preview.proposedStays.length} nights)</span>
+                <span>
+                  ₹{Math.round(preview.currentStayCostInr || 0).toLocaleString()} → ₹
+                  {Math.round(preview.proposedStayCostInr || 0).toLocaleString()}
+                </span>
+              </div>
+              <div className="grid sm:grid-cols-2 gap-1.5">
+                {preview.proposedStays.map((s, idx) => (
+                  <div
+                    key={idx}
+                    className="px-2.5 py-1.5 rounded-xl bg-white/90 border border-indigo-100 text-[11px] flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0 truncate">
+                      <span className="font-semibold text-slate-900">N{s.dayNumber}: {s.hotelName}</span>
+                      <span className="text-slate-500"> · {s.hubName}</span>
+                    </div>
+                    <span className="font-bold text-indigo-700 shrink-0">
+                      ₹{Math.round(s.nightlyRateInr).toLocaleString()}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {preview.keptLockedCount > 0 && (
             <div className="flex items-center gap-2 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200/80 px-3.5 py-2.5 rounded-xl">
               <Lock className="w-3.5 h-3.5 text-teal-600 shrink-0" />

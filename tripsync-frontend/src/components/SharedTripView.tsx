@@ -77,13 +77,14 @@ export function SharedTripView({ shareCode }: { shareCode: string }) {
             </div>
             <h1 className="text-2xl sm:text-3xl font-bold text-slate-900">{trip.title}</h1>
             <p className="text-xs text-slate-500">
+              {trip.startDate && trip.endDate ? `${trip.startDate} → ${trip.endDate} · ` : ''}
               {trip.days} days · {trip.pace} pace · Planned by {trip.createdByName}
             </p>
           </div>
           <div className="flex items-center gap-3 px-4 py-3 rounded-2xl bg-slate-50 border border-slate-200/70">
             <Wallet className="w-4 h-4 text-teal-600" />
             <div>
-              <div className="text-[11px] text-slate-500">Est. Itinerary</div>
+              <div className="text-[11px] text-slate-500">Est. Total (Stays + Stops)</div>
               <div className="text-sm font-bold text-slate-900">
                 ₹{Math.round(trip.totalEstimatedCostInr).toLocaleString()}
               </div>
@@ -137,12 +138,28 @@ export function SharedTripView({ shareCode }: { shareCode: string }) {
                 <p className="text-xs text-slate-500">{item.description}</p>
               </div>
             ))}
+            {(trip.stays || [])
+              .filter((s) => activeDay === 'ALL' || s.dayNumber === activeDay)
+              .map((stay) => (
+                <div
+                  key={`stay-${stay.id}`}
+                  className="bg-indigo-50/50 rounded-2xl border border-indigo-200/80 p-4 shadow-2xs space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-indigo-700">
+                    <span>Night {stay.dayNumber} Stay · {stay.stayDate} → {stay.checkOutDate} · {stay.hubName}</span>
+                    <span>₹{Math.round(stay.nightlyRateInr).toLocaleString()}/night</span>
+                  </div>
+                  <div className="text-sm font-bold text-slate-900">{stay.hotelName}</div>
+                  <div className="text-xs text-slate-600">{stay.starTier} · {stay.amenities}</div>
+                </div>
+              ))}
           </div>
           <div className="lg:col-span-5 lg:sticky lg:top-24">
             <TripMap
               centerLat={trip.latitude}
               centerLon={trip.longitude}
               items={trip.items}
+              stays={trip.stays || []}
               activeDay={activeDay}
               heightClass="h-[460px]"
             />

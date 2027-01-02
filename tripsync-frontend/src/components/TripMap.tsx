@@ -1,11 +1,12 @@
 import { useEffect, useRef } from 'react';
 import L from 'leaflet';
-import type { ItineraryItem } from '../types';
+import type { ItineraryItem, TripStay } from '../types';
 
 interface Props {
   centerLat?: number;
   centerLon?: number;
   items: ItineraryItem[];
+  stays?: TripStay[];
   activeDay?: number | 'ALL';
   highlightedItemId?: number | null;
   onSelectItem?: (itemId: number) => void;
@@ -18,6 +19,7 @@ export function TripMap({
   centerLat = 28.6139,
   centerLon = 77.209,
   items,
+  stays = [],
   activeDay = 'ALL',
   highlightedItemId = null,
   onSelectItem,
@@ -51,6 +53,9 @@ export function TripMap({
 
     const visibleItems =
       activeDay === 'ALL' ? items : items.filter((item) => item.dayNumber === activeDay);
+
+    const visibleStays =
+      activeDay === 'ALL' ? stays : stays.filter((s) => s.dayNumber === activeDay);
 
     const byDay = new Map<number, ItineraryItem[]>();
     visibleItems.forEach((item) => {
@@ -117,6 +122,38 @@ export function TripMap({
       });
     });
 
+    // Plot hotel stay pins
+    visibleStays.forEach((stay) => {
+      if (stay.latitude == null || stay.longitude == null) return;
+      if (Math.abs(stay.latitude) < 0.0001 && Math.abs(stay.longitude) < 0.0001) return;
+      allCoords.push([stay.latitude, stay.longitude]);
+
+      const hotelIcon = L.divIcon({
+        className: 'tripsync-hotel-pin',
+        html: `<div style="
+          width:28px;height:28px;border-radius:8px;
+          background:#1e1b4b;color:#fef08a;font-weight:800;font-size:11px;
+          display:flex;align-items:center;justify-content:center;
+          border:2px solid #fff;
+          box-shadow:0 3px 10px rgba(30,27,75,0.32);
+        ">H${stay.dayNumber}</div>`,
+        iconSize: [28, 28],
+        iconAnchor: [14, 14],
+      });
+
+      L.marker([stay.latitude, stay.longitude], { icon: hotelIcon, zIndexOffset: 200 })
+        .bindPopup(
+          `<div style="font-family:Inter,sans-serif;min-width:170px;">
+            <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:#4338ca;margin-bottom:2px;">
+              Night ${stay.dayNumber} Stay · ${stay.stayDate}
+            </div>
+            <div style="font-size:13px;font-weight:700;color:#0f172a;margin-bottom:2px;">${stay.hotelName}</div>
+            <div style="font-size:11px;color:#475569;">${stay.hubName} · ₹${Math.round(stay.nightlyRateInr).toLocaleString()}/night</div>
+          </div>`
+        )
+        .addTo(layerGroup);
+    });
+
     if (allCoords.length > 1) {
       map.fitBounds(L.latLngBounds(allCoords), { padding: [36, 36], maxZoom: 13 });
     } else if (allCoords.length === 1) {
@@ -124,7 +161,7 @@ export function TripMap({
     } else {
       map.setView([centerLat, centerLon], 12);
     }
-  }, [centerLat, centerLon, items, activeDay, highlightedItemId, onSelectItem]);
+  }, [centerLat, centerLon, items, stays, activeDay, highlightedItemId, onSelectItem]);
 
   useEffect(() => {
     return () => {
